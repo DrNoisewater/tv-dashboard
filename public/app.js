@@ -94,7 +94,6 @@ function renderHome() {
     h('div', { class: 'wrap' },
       h('div', { class: 'allbar' },
         h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻  All off'),
-        h('button', { onclick: run(() => api('/api/all', { body: { action: 'gamenight' } }), summarize) }, '🎲  Game Night everywhere'),
         h('button', { onclick: () => askText('Message to every TV that supports it', (m) => api('/api/all', { body: { action: 'toast', message: m } }).then(summarize)) }, '💬  Message')),
       h('div', { class: 'rooms' }, S.rooms.map(roomCard)),
       h('p', { class: 'small muted', style: { marginTop: '22px' } }, 'Tip: add this page to your home screen for a full-screen app.')));
