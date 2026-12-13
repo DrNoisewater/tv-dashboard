@@ -78,10 +78,13 @@ function stateText(r) {
 }
 
 // ---------- render ----------
+const primaryRoom = () => S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
 function render() {
   const app = $('#app'); app.innerHTML = '';
-  const r = room(S.view);
-  if (r) app.append(renderRoom(r)); else app.append(renderHome());
+  const home = primaryRoom();
+  if (!home) { app.append(renderHome()); return; }
+  const r = room(S.view) || home;
+  app.append(renderRoom(r, r.id === home.id));
 }
 window.addEventListener('hashchange', () => { S.view = location.hash.slice(1); render(); window.scrollTo(0, 0); });
 const go = (id) => { location.hash = id || ''; };
@@ -133,15 +136,17 @@ async function loadThumb(r, el) {
 }
 
 function patchStatus(r) {
-  if (S.view === r.id) {
+  const main = room(S.view) || primaryRoom();
+  if (main && r.id === main.id) {
     const [cls, text] = stateText(r);
     const d = $('[data-roomdot]'); if (d) d.className = 'dot ' + cls;
     const t = $('[data-roomtext]'); if (t) t.textContent = text;
-    return;
   }
-  if (!S.view) {
-    const card = document.querySelector(`[data-room="${r.id}"]`);
-    if (card) card.replaceWith(roomCard(r));
+  const item = document.querySelector(`[data-other="${r.id}"]`);
+  if (item) {
+    const [cls, text] = stateText(r);
+    item.querySelector('.dot').className = 'dot ' + cls;
+    const t = item.querySelector('[data-othertext]'); if (t) t.textContent = text;
   }
 }
 
@@ -153,27 +158,46 @@ async function power(r, action = 'toggle') {
 
 // ---------- room view ----------
 const TABS = { remote: 'Remote', apps: 'Apps', custom: 'Customize', settings: 'Settings' };
-function renderRoom(r) {
+function renderRoom(r, isHome) {
   const tab = S.tab[r.id] || 'remote';
   const [cls, text] = stateText(r);
   const body = h('div', {});
+  const wrap = h('div', { class: 'wrap' },
+    h('div', { class: 'roomgrid' },
+      h('div', {}, renderTop(r), h('div', { class: 'row small', style: { marginTop: '10px' } },
+        h('span', { class: 'dot ' + cls, 'data-roomdot': '1' }), h('span', { 'data-roomtext': '1' }, text),
+        h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model))),
+      h('div', {},
+        h('div', { class: 'tabs' }, Object.entries(TABS).map(([k, v]) =>
+          h('button', { class: k === tab ? 'active' : '', onclick: () => { S.tab[r.id] = k; render(); } }, v))),
+        body)));
   const view = h('div', {},
     h('header', { class: 'top' },
-      h('button', { class: 'ghost', onclick: () => go('') }, '‹ TVs'),
+      isHome
+        ? h('button', { class: 'ghost', onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')
+        : h('button', { class: 'ghost', onclick: () => go('') }, '‹ ' + primaryRoom().name),
       h('h1', {}, r.name),
       h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), onclick: run(() => power(r)) }, '⏻')),
-    h('div', { class: 'wrap' },
-      h('div', { class: 'roomgrid' },
-        h('div', {}, renderTop(r), h('div', { class: 'row small', style: { marginTop: '10px' } },
-          h('span', { class: 'dot ' + cls, 'data-roomdot': '1' }), h('span', { 'data-roomtext': '1' }, text),
-          h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model))),
-        h('div', {},
-          h('div', { class: 'tabs' }, Object.entries(TABS).map(([k, v]) =>
-            h('button', { class: k === tab ? 'active' : '', onclick: () => { S.tab[r.id] = k; render(); } }, v))),
-          body))));
+    wrap);
   const fill = { remote: tabRemote, apps: tabApps, custom: tabCustom, settings: tabSettings }[tab];
   fill(r, body);
+  if (isHome) wrap.append(otherTvs(r));
   return view;
+}
+
+function otherTvs(home) {
+  const others = S.rooms.filter((x) => x.id !== home.id);
+  if (!others.length) return null;
+  return h('div', { class: 'sec othertvs' },
+    h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other TVs'),
+      h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs'),
+      h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
+    h('div', { class: 'otherlist' }, others.map((x) => {
+      const [ocls, otext] = stateText(x);
+      return h('button', { class: 'card otheritem', 'data-other': x.id, onclick: () => go(x.id) },
+        h('div', { class: 'grow' }, h('b', {}, x.name), h('div', { class: 'small muted' }, x.model)),
+        h('span', { class: 'now' }, h('span', { class: 'dot ' + ocls }), h('span', { class: 'small muted', 'data-othertext': '1' }, otext)));
+    })));
 }
 
 let previewTimer = null;
