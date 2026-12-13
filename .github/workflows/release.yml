@@ -1,0 +1,87 @@
+name: Release
+# Every push to main: test, pick the next version, publish the Docker image to GHCR,
+# create a GitHub release, then point docker-compose.yml at the new image so
+# Portainer (GitOps polling) pulls and redeploys it.
+# Version bump: patch by default; put [minor] or [major] in the commit message to bump those.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+concurrency:
+  group: release
+  cancel-in-progress: false
+permissions:
+  contents: write
+  packages: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm test
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip release]')"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Next version
+        id: v
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          last=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+          if [ -z "$last" ]; then
+            next=$(node -p "require('./package.json').version")
+          else
+            IFS=. read -r ma mi pa <<< "${last#v}"
+            if   echo "$MSG" | grep -qi '\[major\]'; then next="$((ma+1)).0.0"
+            elif echo "$MSG" | grep -qi '\[minor\]'; then next="$ma.$((mi+1)).0"
+            else next="$ma.$mi.$((pa+1))"; fi
+          fi
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$next (previous: ${last:-none})"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: APP_VERSION=${{ steps.v.outputs.version }}
+          tags: |
+            ghcr.io/drnoisewater/tv-dashboard:latest
+            ghcr.io/drnoisewater/tv-dashboard:${{ steps.v.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Bump version in repo (triggers Portainer redeploy)
+        env:
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sed -i -E "s#(image: ghcr.io/drnoisewater/tv-dashboard:)[^ ]+#\1$V#" docker-compose.yml
+          node -e "const f='package.json',p=require('./'+f);p.version='$V';require('fs').writeFileSync(f,JSON.stringify(p,null,2)+'\n')"
+          git add docker-compose.yml package.json
+          git diff --cached --quiet || git commit -m "Release v$V [skip ci]"
+          git tag "v$V"
+          git push origin HEAD:main "v$V"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          V: ${{ steps.v.outputs.version }}
+        run: gh release create "v$V" --title "v$V" --generate-notes

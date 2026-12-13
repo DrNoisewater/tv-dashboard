@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV Dashboard · Sign in</title><link rel="stylesheet" href="style.css"></head>
+<body><div class="wrap" style="max-width:380px;padding-top:18vh">
+<h1 style="font-size:24px">TV Dashboard</h1>
+<form method="post" action="/login" class="card">
+<label for="pw">Password</label><input id="pw" type="password" name="password" autofocus>
+<p class="small" style="color:#ff8a8a" id="bad" hidden>Wrong password.</p>
+<button class="primary" style="width:100%;margin-top:14px">Sign in</button></form>
+</div><script>if(location.search.includes('bad'))document.getElementById('bad').hidden=false</script></body></html>

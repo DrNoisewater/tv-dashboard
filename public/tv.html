@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>Home</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080b; color: #f4f5f7; font-family: "Samsung One", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; }
+  body { background: radial-gradient(1200px 700px at 20% 0%, #1b2440 0%, transparent 60%), radial-gradient(900px 600px at 100% 100%, #2a1b40 0%, transparent 60%), #07080b; }
+  header { display: flex; align-items: flex-end; padding: 70px 110px 30px; }
+  h1 { font-size: 54px; font-weight: 600; margin: 0; flex: 1; letter-spacing: -1px; }
+  #clock { font-size: 54px; font-weight: 300; }
+  #date { font-size: 24px; color: #9aa0b2; margin-left: 24px; padding-bottom: 10px; }
+  #grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 40px; padding: 30px 110px; }
+  .tile { height: 190px; border-radius: 22px; display: flex; align-items: flex-end; padding: 22px 26px; font-size: 30px; font-weight: 600; box-sizing: border-box;
+    transition: transform .14s ease, box-shadow .14s ease; box-shadow: 0 10px 30px rgba(0,0,0,.45); position: relative; overflow: hidden; }
+  .tile .big { position: absolute; top: 18px; left: 24px; font-size: 64px; opacity: .9; }
+  .tile.focus { transform: scale(1.09); box-shadow: 0 24px 60px rgba(0,0,0,.6), 0 0 0 5px #fff; z-index: 2; }
+  #msg { padding: 0 110px; color: #9aa0b2; font-size: 26px; }
+  footer { position: fixed; bottom: 34px; left: 110px; right: 110px; color: #6d7285; font-size: 20px; display: flex; }
+  footer span { flex: 1; }
+</style>
+</head>
+<body>
+<header><h1 id="room">Home</h1><div id="clock"></div><div id="date"></div></header>
+<div id="grid"></div>
+<div id="msg"></div>
+<footer><span>Arrows to move · OK to open</span><span id="status" style="text-align:right"></span></footer>
+<script>
+(function () {
+  var roomId = (location.pathname.match(/\/tv\/([\w-]+)/) || [])[1] || new URLSearchParams(location.search).get('room');
+  var base = window.TVDASH_BASE || '';
+  var COLORS = ['#e50914', '#cc0029', '#113ccf', '#1db954', '#6d3cff', '#0083b8', '#e06c00', '#0f9d58', '#b0135a', '#3a3f55'];
+  var tiles = [], focus = 0, cols = 5;
+  function color(s) { var x = 0; for (var i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) >>> 0; return COLORS[x % COLORS.length]; }
+  function $(id) { return document.getElementById(id); }
+  function req(method, url, body, cb) {
+    var x = new XMLHttpRequest(); x.open(method, base + url);
+    x.setRequestHeader('Content-Type', 'application/json');
+    x.onload = function () { var j = {}; try { j = JSON.parse(x.responseText); } catch (e) {} cb && cb(x.status < 300 ? null : (j.error || 'error'), j); };
+    x.onerror = function () { cb && cb('Dashboard not reachable'); };
+    x.send(body ? JSON.stringify(body) : null);
+  }
+  function tick() {
+    var d = new Date();
+    $('clock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    $('date').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+  function draw() {
+    var g = $('grid'); g.innerHTML = '';
+    tiles.forEach(function (t, i) {
+      var el = document.createElement('div');
+      el.className = 'tile' + (i === focus ? ' focus' : '');
+      el.style.background = t.gameNight ? 'linear-gradient(135deg,#7a4b1c,#3b5d2a)' : 'linear-gradient(135deg,' + color(t.title) + ',#141620)';
+      el.innerHTML = '<div class="big">' + (t.gameNight ? '🎲' : (t.title || '?').charAt(0)) + '</div>';
+      el.appendChild(document.createTextNode(t.title));
+      el.onclick = function () { focus = i; open(); };
+      g.appendChild(el);
+    });
+  }
+  function open() {
+    var t = tiles[focus]; if (!t) return;
+    $('status').textContent = 'Opening ' + t.title + '…';
+    var url = t.gameNight ? '/api/rooms/' + roomId + '/gamenight' : '/api/rooms/' + roomId + '/launch';
+    req('POST', url, t.gameNight ? {} : { id: t.id }, function (err) { $('status').textContent = err ? err : ''; });
+  }
+  function load() {
+    req('GET', '/api/rooms/' + roomId + '/home', null, function (err, j) {
+      if (err) { $('msg').textContent = err; return; }
+      $('room').textContent = j.room || 'Home';
+      tiles = (j.tiles || []).slice();
+      if (j.gameNight) tiles.unshift({ title: 'Game Night', gameNight: true });
+      if (!tiles.length) $('msg').textContent = 'Pin apps from the TV Dashboard (Apps tab → ★) and they show up here.';
+      draw();
+    });
+  }
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode, n = tiles.length; if (!n) return;
+    if (k === 37) focus = Math.max(0, focus - 1);
+    else if (k === 39) focus = Math.min(n - 1, focus + 1);
+    else if (k === 38) focus = Math.max(0, focus - cols);
+    else if (k === 40) focus = Math.min(n - 1, focus + cols);
+    else if (k === 13) { open(); return; }
+    else if (k === 10009 || k === 461) { try { tizen.application.getCurrentApplication().exit(); } catch (x) {} return; }
+    else return;
+    e.preventDefault(); draw();
+  });
+  tick(); setInterval(tick, 10000); load(); setInterval(load, 5 * 60000);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+.git
+.github
+data
+test
+tv-launcher-samsung
+**/__pycache__
+*.md

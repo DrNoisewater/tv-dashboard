@@ -1,0 +1,9 @@
+{
+  "name": "tv-dashboard",
+  "version": "1.0.0",
+  "description": "Control and customize every TV in the house from one app (LG webOS + Samsung Tizen)",
+  "type": "module",
+  "private": true,
+  "scripts": { "start": "node server/index.js", "test": "node test/mock-test.js" },
+  "engines": { "node": ">=20" }
+}
