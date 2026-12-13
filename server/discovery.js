@@ -73,17 +73,24 @@ async function identify(ip, ssdp) {
         type: year === 2015 || /Tizen 2/i.test(r.json.version || '') ? 'samsung-legacy' : 'samsung' };
     }
   } catch {}
-  // LG webOS: SSAP port + UPnP description
+  // Model, name and maker from the UPnP description(s) the TV announced over SSDP
+  let model = '', name = '', maker = '';
+  for (const loc of ssdp?.locations || []) {
+    try {
+      const x = (await httpRequest(loc, { timeout: 2500 })).text || '';
+      model ||= /<modelName>([^<]+)</i.exec(x)?.[1] || '';
+      name ||= /<friendlyName>([^<]+)</i.exec(x)?.[1] || '';
+      maker ||= /<manufacturer>([^<]+)</i.exec(x)?.[1] || '';
+    } catch {}
+  }
+  // LG webOS: SSAP port
   if (await tcpProbe(ip, 3001, 900) || await tcpProbe(ip, 3000, 900)) {
-    let model = '', name = '';
-    for (const loc of ssdp?.locations || []) {
-      try {
-        const x = (await httpRequest(loc, { timeout: 2500 })).text || '';
-        model ||= /<modelName>([^<]+)</i.exec(x)?.[1] || '';
-        name ||= /<friendlyName>([^<]+)</i.exec(x)?.[1] || '';
-      } catch {}
-    }
     return { ip, brand: 'lg', model, name, mac: '', type: 'lg' };
+  }
+  // Samsung 2015 (Tizen 2.3, e.g. JU6500) has no 8001 API: it is found by SSDP and
+  // recognised by its encrypted-remote ports (8000/8080)
+  if (/samsung/i.test(maker) && model && (await tcpProbe(ip, 8000, 900) || await tcpProbe(ip, 8080, 900))) {
+    return { ip, brand: 'samsung', model, name: name.replace(/^\[TV\]\s*/, ''), mac: '', year: 2015, type: 'samsung-legacy' };
   }
   return null;
 }
