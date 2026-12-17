@@ -14,7 +14,9 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const S = { rooms: [], gameNight: {}, log: [], view: location.hash.slice(1) || '', tab: {}, apps: {}, inputs: {}, cx: null, preview: {} };
+// Every open starts on the Living Room LG's Remote tab, whatever page was last shown.
+if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+const S = { rooms: [], gameNight: {}, log: [], view: '', tab: {}, apps: {}, inputs: {}, cx: null, preview: {} };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { method: opts.method || (opts.body ? 'POST' : 'GET'),
@@ -78,7 +80,7 @@ function stateText(r) {
 }
 
 // ---------- render ----------
-const primaryRoom = () => S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
+const primaryRoom = () => S.rooms.find((r) => r.id === 'living') || S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
 function render() {
   const app = $('#app'); app.innerHTML = '';
   const home = primaryRoom();
@@ -86,6 +88,16 @@ function render() {
   const r = room(S.view) || home;
   app.append(renderRoom(r, r.id === home.id));
 }
+// Coming back to the app after a while counts as opening it again.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 60000 && !document.querySelector('.sheet-bg')) {
+    S.tab = {};
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    S.view = ''; render(); window.scrollTo(0, 0);
+  }
+});
 window.addEventListener('hashchange', () => { S.view = location.hash.slice(1); render(); window.scrollTo(0, 0); });
 const go = (id) => { location.hash = id || ''; };
 
