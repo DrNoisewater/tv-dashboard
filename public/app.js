@@ -153,6 +153,7 @@ function patchStatus(r) {
     const [cls, text] = stateText(r);
     const d = $('[data-roomdot]'); if (d) d.className = 'dot ' + cls;
     const t = $('[data-roomtext]'); if (t) t.textContent = text;
+    const p = $('[data-pwr]'); if (p) p.classList.toggle('on', cls === 'on');
   }
   const item = document.querySelector(`[data-other="${r.id}"]`);
   if (item) {
@@ -178,7 +179,8 @@ function renderRoom(r, isHome) {
     h('div', { class: 'roomgrid' },
       h('div', {}, renderTop(r), h('div', { class: 'row small', style: { marginTop: '10px' } },
         h('span', { class: 'dot ' + cls, 'data-roomdot': '1' }), h('span', { 'data-roomtext': '1' }, text),
-        h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model))),
+        h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model)),
+        quickBar(r, cls)),
       h('div', {},
         h('div', { class: 'tabs' }, Object.entries(TABS).map(([k, v]) =>
           h('button', { class: k === tab ? 'active' : '', onclick: () => { S.tab[r.id] = k; render(); } }, v))),
@@ -189,12 +191,33 @@ function renderRoom(r, isHome) {
         ? h('button', { class: 'ghost', onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')
         : h('button', { class: 'ghost', onclick: () => go('') }, '‹ ' + primaryRoom().name),
       h('h1', {}, r.name),
-      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), onclick: run(() => power(r)) }, '⏻')),
+      fsButton()),
     wrap);
   const fill = { remote: tabRemote, apps: tabApps, custom: tabCustom, settings: tabSettings }[tab];
   fill(r, body);
   if (isHome) wrap.append(otherTvs(r));
   return view;
+}
+
+// Most-used controls, right under the preview: power, HDMI 1, volume.
+const HDMI1 = { lg: 'HDMI_1', samsung: 'KEY_HDMI1', 'samsung-legacy': 'KEY_HDMI1' };
+function quickBar(r, cls) {
+  const hdmi = HDMI1[r.type];
+  return h('div', { class: 'quickbar' },
+    h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => { buzz(); return power(r); }), 'aria-label': 'Power' }, '⏻', h('span', {}, 'Power')),
+    hdmi ? h('button', { class: 'hdmi', onclick: run(() => { buzz(); return api(`/api/rooms/${r.id}/input`, { body: { id: hdmi } }); }, 'Switched to HDMI 1') }, 'HDMI 1', h('span', {}, 'Input')) : null,
+    keyBtn(r, 'voldown', '−'), keyBtn(r, 'mute', '🔇'), keyBtn(r, 'volup', '+'));
+}
+
+// Full screen: toggle in the header, and switch on with the first tap after opening.
+const canFs = () => !!document.documentElement.requestFullscreen;
+const enterFs = () => document.fullscreenElement || document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+function fsButton() {
+  if (!canFs()) return h('span', { style: { width: '44px' } });
+  return h('button', { class: 'ghost fs', 'aria-label': 'Full screen', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : enterFs()) }, '⛶');
+}
+if (canFs() && !matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) {
+  document.addEventListener('pointerup', enterFs, { once: true, capture: true });
 }
 
 function otherTvs(home) {
@@ -238,7 +261,7 @@ function renderTop(r) {
   } }, '● Live');
   box.append(h('div', { class: 'bar' }, h('button', { onclick: shot }, '↻ Snapshot'), liveBtn));
   if (r.status?.online) shot();
-  return h('div', {}, box, h('p', { class: 'small muted', style: { margin: '6px 2px 0' } }, 'Streaming apps with copy protection (Netflix, Disney+) show black in captures.'));
+  return h('div', {}, box, h('p', { class: 'small muted', style: { margin: '6px 2px 0', fontSize: '11px' } }, 'Netflix, Disney+ etc. show black in captures.'));
 }
 
 function keyBtn(r, key, label, cls) {
@@ -261,9 +284,7 @@ function tabRemote(r, el) {
   el.append(h('div', { class: 'remote' },
     h('div', { class: 'keys' }, keyBtn(r, 'back', '↩ Back'), keyBtn(r, 'home', '⌂ Home'), keyBtn(r, r.type === 'lg' ? 'settings' : 'menu', '☰ Menu')),
     dpad,
-    h('div', { class: 'vol' },
-      h('div', { class: 'stack' }, keyBtn(r, 'volup', 'Vol +'), keyBtn(r, 'mute', 'Mute'), keyBtn(r, 'voldown', 'Vol −')),
-      h('div', { class: 'stack' }, keyBtn(r, 'chup', 'Ch +'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chdown', 'Ch −'))),
+    h('div', { class: 'keys' }, keyBtn(r, 'chdown', 'Ch −'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chup', 'Ch +')),
     c.setVolume ? volumeSlider(r) : null,
     h('div', { class: 'keys' }, keyBtn(r, 'rewind', '⏪'), keyBtn(r, 'play', '▶'), keyBtn(r, 'pause', '⏸'),
       keyBtn(r, 'stop', '⏹'), keyBtn(r, 'ffwd', '⏩'), keyBtn(r, 'exit', 'Exit'))));
