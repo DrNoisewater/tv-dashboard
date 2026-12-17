@@ -78,7 +78,7 @@ function stateText(r) {
 }
 
 // ---------- render ----------
-const primaryRoom = () => S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
+const primaryRoom = () => S.rooms.find((r) => r.id === 'living') || S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
 function render() {
   const app = $('#app'); app.innerHTML = '';
   const home = primaryRoom();
