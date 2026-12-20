@@ -6,6 +6,8 @@ services:
     # so Portainer's git polling pulls and redeploys the new version.
     image: ghcr.io/drnoisewater/tv-dashboard:1.0.4
     container_name: tv-dashboard
+    # a tiny init process: stops cleanly on redeploy and tidies up finished ssh helpers
+    init: true
     # host networking is needed for TV discovery (SSDP multicast) and Wake-on-LAN broadcasts
     network_mode: host
     environment:
