@@ -52,6 +52,7 @@ export function startMocks() {
     wsAccept(req, socket, (m, send) => {
       const msg = JSON.parse(m);
       if (msg.type === 'register') {
+        events.push(['lg-register']);
         send(JSON.stringify({ type: 'response', id: msg.id, payload: { pairingType: 'PROMPT', returnValue: true } }));
         setTimeout(() => send(JSON.stringify({ type: 'registered', id: msg.id, payload: { 'client-key': 'mock-lg-key' } })), 50);
         return;

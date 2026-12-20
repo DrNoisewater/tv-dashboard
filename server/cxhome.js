@@ -65,11 +65,14 @@ export class CxHome {
     };
   }
 
+  _backupName() {
+    return `apps.js.before-dashboard-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '')}`;
+  }
+
   async _write(text) {
-    const dir = this.dir;
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '');
-    await sshRun(this.room, `cd ${shq(dir)} && cp apps.js ${shq(`apps.js.before-dashboard-${stamp}`)} && cat > apps.js.new && mv apps.js.new apps.js`, { input: text });
-    return { backup: `apps.js.before-dashboard-${stamp}` };
+    const backup = this._backupName();
+    await sshRun(this.room, `cd ${shq(this.dir)} && cp apps.js ${shq(backup)} && cat > apps.js.new && mv apps.js.new apps.js`, { input: text });
+    return { backup };
   }
 
   async saveEntries(entries) {
@@ -124,10 +127,12 @@ export class CxHome {
     return { ...res, entry, iconCopied: out.includes('ICON_OK') };
   }
 
+  // The current apps.js is backed up first, so a restore can itself be undone.
   async restore(name) {
     if (!/^apps\.js\.[\w.\-]+$/.test(name)) throw new Error('bad backup name');
-    await sshRun(this.room, `cd ${shq(this.dir)} && cp ${shq(name)} apps.js`);
-    return { restored: name };
+    const backup = this._backupName();
+    await sshRun(this.room, `cd ${shq(this.dir)} && test -f ${shq(name)} && cp apps.js ${shq(backup)} && cp ${shq(name)} apps.js`);
+    return { restored: name, backup };
   }
 
   async iconFile(name) {
