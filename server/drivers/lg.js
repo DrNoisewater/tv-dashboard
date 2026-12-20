@@ -1,7 +1,7 @@
 // LG webOS driver: SSAP websocket (pairing prompt once on the TV), plus SSH
 // (root) for screen capture fallback and CX Home editing.
 import { connectWS } from '../ws.js';
-import { httpRequest, sshRun, wakeOnLan, tcpProbe, sleep } from '../util.js';
+import { httpRequest, sshRun, wakeOnLan, tcpProbe } from '../util.js';
 
 const PERMISSIONS = [
   'LAUNCH', 'LAUNCH_WEBAPP', 'APP_TO_APP', 'CLOSE', 'TEST_OPEN', 'TEST_PROTECTED',
@@ -14,10 +14,6 @@ const PERMISSIONS = [
   'READ_LGE_TV_INPUT_EVENTS', 'WRITE_NOTIFICATION_TOAST', 'WRITE_NOTIFICATION_ALERT', 'WRITE_SETTINGS', 'SEARCH'
 ];
 
-export const LG_KEYS = ['UP', 'DOWN', 'LEFT', 'RIGHT', 'ENTER', 'BACK', 'HOME', 'MENU', 'EXIT', 'INFO',
-  'PLAY', 'PAUSE', 'STOP', 'REWIND', 'FASTFORWARD', 'VOLUMEUP', 'VOLUMEDOWN', 'MUTE', 'CHANNELUP', 'CHANNELDOWN',
-  'RED', 'GREEN', 'YELLOW', 'BLUE', 'DASH', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'ASTERISK', 'QMENU'];
-
 // Generic key names used by the UI -> LG button names
 const KEYMAP = { up: 'UP', down: 'DOWN', left: 'LEFT', right: 'RIGHT', ok: 'ENTER', back: 'BACK', home: 'HOME',
   menu: 'MENU', settings: 'QMENU', info: 'INFO', play: 'PLAY', pause: 'PAUSE', stop: 'STOP', rewind: 'REWIND',
@@ -28,7 +24,8 @@ export class LGDriver {
   constructor(room, save, log) {
     this.room = room; this.save = save; this.log = log;
     this.ws = null; this.pointer = null; this.seq = 0; this.pending = new Map();
-    this.connecting = null; this.pairing = false;
+    this.connecting = null; this.pairing = false; this.lastMsgAt = 0;
+    this.previewing = null; this.sshCaptureUntil = 0;
   }
 
   get capabilities() {
@@ -45,9 +42,12 @@ export class LGDriver {
       let ws;
       try { ws = await connectWS(`wss://${host}:3001/`); }
       catch { ws = await connectWS(`ws://${host}:3000/`); }
-      ws.on('message', (m) => this._onMessage(m));
-      ws.on('close', () => { this.ws = null; this.pointer?.close(); this.pointer = null;
-        for (const p of this.pending.values()) p.reject(new Error('connection closed')); this.pending.clear(); });
+      ws.on('message', (m) => { this.lastMsgAt = Date.now(); this._onMessage(m); });
+      ws.on('close', () => {
+        if (this.ws && this.ws !== ws) return; // an older connection closing late
+        this.ws = null; this.pointer?.close(); this.pointer = null;
+        for (const p of this.pending.values()) p.reject(new Error('connection closed')); this.pending.clear();
+      });
       ws.on('error', () => {});
       this.ws = ws;
       await this._register();
@@ -96,7 +96,13 @@ export class LGDriver {
     await this.connect();
     const id = `r${++this.seq}`;
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.pending.delete(id); reject(new Error(`TV did not answer ${uri}`)); }, timeout);
+      const t = setTimeout(() => {
+        this.pending.delete(id);
+        // Nothing at all came back for this long: the connection is probably dead (TV switched
+        // off at the wall), so drop it and reconnect on the next request instead of waiting on it.
+        if (Date.now() - this.lastMsgAt >= timeout) this.ws?.terminate();
+        reject(new Error(`TV did not answer ${uri}`));
+      }, timeout);
       this.pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
       this.ws.send(JSON.stringify({ type: 'request', id, uri, payload }));
     });
@@ -158,7 +164,6 @@ export class LGDriver {
 
   async apps() {
     const r = await this.request('ssap://com.webos.applicationManager/listLaunchPoints');
-    const base = `http://${this.room.host}:3000`;
     return (r.launchPoints || []).map((a) => ({
       id: a.id, title: a.title, icon: a.icon || a.largeIcon || '', bg: a.bgColor || '',
       system: !!a.systemApp, removable: !!a.removable
@@ -185,26 +190,33 @@ export class LGDriver {
   async openUrl(url) { return this.launch('com.webos.app.browser', { target: url }); }
 
   // Live preview. Protected (DRM) video usually captures black; that's the TV, not this app.
-  async preview() {
-    try {
-      const r = await this.request('ssap://tv/executeOneShot', {}, 6000);
-      if (r.imageUri) {
-        const res = await httpRequest(r.imageUri, { raw: true, timeout: 6000 });
-        if (res.status === 200 && res.body.length > 100) return { type: res.headers['content-type'] || 'image/jpeg', body: res.body };
-      }
-    } catch (e) { this.log(`${this.room.name}: SSAP capture unavailable (${e.message}), trying SSH`); }
+  // Calls that overlap share one capture, since both would write the same file on the TV.
+  preview() {
+    this.previewing ||= this._capture().finally(() => { this.previewing = null; });
+    return this.previewing;
+  }
+
+  async _capture() {
+    // The TV's own capture API first; if it is refused, use SSH for the next 10 minutes
+    // rather than trying (and logging) it again on every live frame.
+    if (Date.now() > this.sshCaptureUntil) {
+      let why = 'no image returned';
+      try {
+        const r = await this.request('ssap://tv/executeOneShot', {}, 6000);
+        if (r.imageUri) {
+          const res = await httpRequest(r.imageUri, { raw: true, timeout: 6000 });
+          if (res.status === 200 && res.body.length > 100) return { type: res.headers['content-type'] || 'image/jpeg', body: res.body };
+        }
+      } catch (e) { why = e.message; }
+      this.sshCaptureUntil = Date.now() + 10 * 60_000;
+      this.log(`${this.room.name}: TV capture unavailable (${why}), using SSH capture`);
+    }
     const cmd = `rm -f /tmp/tvdash.jpg; luna-send -n 1 -f 'luna://com.webos.service.capture.client/executeOneShot' ` +
       `'{"path":"/tmp/tvdash.jpg","method":"DISPLAY","format":"JPEG","width":960,"height":540}' >/dev/null 2>&1; ` +
       `sleep 1; cat /tmp/tvdash.jpg`;
     const body = await sshRun(this.room, cmd, { binary: true, timeout: 15000 });
     if (!body.length) throw new Error('The TV returned an empty capture');
     return { type: 'image/jpeg', body };
-  }
-
-  async waitOnline(ms = 30000) {
-    const end = Date.now() + ms;
-    while (Date.now() < end) { if (await tcpProbe(this.room.host, 3001)) return true; await sleep(1500); }
-    return false;
   }
 
   close_() { this.pointer?.close(); this.ws?.close(); }

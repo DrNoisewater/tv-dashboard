@@ -3,6 +3,7 @@ import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -47,45 +48,94 @@ function deepMerge(base, over) {
   return out;
 }
 
+// Set when config.json existed but could not be read, so the server can say so in the Activity log.
+export let configWarning = '';
+
 export function loadConfig() {
-  let cfg = structuredClone(DEFAULT_CONFIG);
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  let saved;
   try {
-    const saved = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    const rooms = (saved.rooms || []).map((r) => {
-      const def = DEFAULT_CONFIG.rooms.find((d) => d.id === r.id);
-      return def ? deepMerge(def, r) : r;
-    });
-    cfg = deepMerge(cfg, { ...saved, rooms: rooms.length ? rooms : cfg.rooms });
-  } catch { /* first run */ }
-  return cfg;
+    saved = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+  } catch (e) {
+    if (e.code === 'ENOENT') return cfg; // first run
+    // Never silently replace a damaged config (it holds the pairing tokens): keep a copy first.
+    const copy = `${CONFIG_FILE}.broken-${Date.now()}`;
+    try { fs.copyFileSync(CONFIG_FILE, copy); } catch {}
+    configWarning = `config.json could not be read (${e.message}). A copy was saved as ${path.basename(copy)}; starting with default settings.`;
+    return cfg;
+  }
+  const rooms = (saved.rooms || []).map((r) => {
+    const def = DEFAULT_CONFIG.rooms.find((d) => d.id === r.id);
+    return def ? deepMerge(def, r) : r;
+  });
+  return deepMerge(cfg, { ...saved, rooms: rooms.length ? rooms : cfg.rooms });
 }
 
-let saveTimer = null;
-export function saveConfig(cfg) {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
+let saveTimer = null, pending = null;
+function writeConfig() {
+  clearTimeout(saveTimer); saveTimer = null;
+  if (!pending) return;
+  const cfg = pending; pending = null;
+  try {
     const tmp = CONFIG_FILE + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2));
     fs.renameSync(tmp, CONFIG_FILE);
-  }, 100);
+  } catch (e) { console.error(`Could not save config.json: ${e.message}`); }
 }
+export function saveConfig(cfg) {
+  pending = cfg;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(writeConfig, 100);
+}
+// Write any pending change now (used when the container stops).
+export const flushConfig = writeConfig;
 
 // ---------- network helpers ----------
-export function wakeOnLan(mac, { address = '255.255.255.255', port = 9 } = {}) {
+// Docker, VM and VPN interfaces: never swept for TVs or used for Wake-on-LAN.
+export const VIRTUAL_IF = /^(docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|cali|lxc|lxd|podman|tailscale|tun|tap|wg|zt)/i;
+
+// IPv4 addresses of this machine's real network interfaces, with their netmasks.
+export function lanInterfaces() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    if (VIRTUAL_IF.test(name)) continue;
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(a);
+  }
+  return out;
+}
+
+// The generic broadcast plus each LAN's own (e.g. 192.168.1.255): some routers and
+// TVs only pass one of the two.
+function broadcastAddresses() {
+  const out = new Set(['255.255.255.255']);
+  for (const a of lanInterfaces()) {
+    if (!a.netmask || a.netmask === '255.255.255.255') continue;
+    const ip = a.address.split('.').map(Number), mask = a.netmask.split('.').map(Number);
+    out.add(ip.map((o, i) => (o & mask[i]) | (~mask[i] & 255)).join('.'));
+  }
+  return [...out];
+}
+
+export function wakeOnLan(mac, { port = 9 } = {}) {
   return new Promise((resolve, reject) => {
     const hex = String(mac || '').replace(/[^0-9a-f]/gi, '');
     if (hex.length !== 12) return reject(new Error('No valid MAC address saved for this TV yet'));
     const macBuf = Buffer.from(hex, 'hex');
     const pkt = Buffer.alloc(6 + 16 * 6, 0xff);
     for (let i = 0; i < 16; i++) macBuf.copy(pkt, 6 + i * 6);
+    const targets = broadcastAddresses();
     const s = dgram.createSocket('udp4');
     s.once('error', (e) => { s.close(); reject(e); });
     s.bind(() => {
       s.setBroadcast(true);
-      let n = 0;
-      const blast = () => s.send(pkt, port, address, () => {
-        if (++n < 3) setTimeout(blast, 150); else { s.close(); resolve(true); }
-      });
+      let round = 0;
+      const blast = () => {
+        let left = targets.length;
+        for (const addr of targets) s.send(pkt, port, addr, () => {
+          if (--left) return;
+          if (++round < 3) setTimeout(blast, 150); else { s.close(); resolve(true); }
+        });
+      };
       blast();
     });
   });

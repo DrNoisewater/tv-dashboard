@@ -64,6 +64,14 @@ try {
   r = await call(`/api/rooms/living/img?u=${encodeURIComponent('http://example.com/x.png')}`); assert.equal(r.status, 400);
   ok('LG inputs, live preview, toast, icon proxy (only from the TV)');
 
+  // Pinning apps must not drop the TV connection (the next key press would have to reconnect)
+  const registers = () => events.filter((e) => e[0] === 'lg-register').length;
+  const before = registers();
+  r = await call('/api/rooms/living', { favorites: ['org.jellyfin.webos'] }, 'PATCH'); assert.equal(r.status, 200);
+  await call('/api/rooms/living/key', { key: 'down' });
+  assert.equal(registers(), before);
+  ok('Pinning an app keeps the LG connection open');
+
   // Samsung Q60T
   r = await call('/api/rooms/bedroom/pair', {}); assert.equal(r.status, 200, JSON.stringify(r.body));
   await wait(300);
@@ -115,6 +123,12 @@ try {
   ok('All off: LG turnOff, Samsung long-press power, offline TV skipped');
 
   r = await fetch(B + '/'); assert.match(await r.text(), /TV Dashboard/);
+  const etag = r.headers.get('etag'); assert.ok(etag);
+  r = await fetch(B + '/app.js', { headers: { 'If-None-Match': 'x' } }); assert.equal(r.status, 200);
+  r = await fetch(B + '/', { headers: { 'If-None-Match': etag } }); assert.equal(r.status, 304);
+  r = await fetch(B + '/../package.json'); assert.equal(r.status, 404);
+  r = await fetch(B + '/healthz'); assert.equal(r.status, 200); assert.equal(await r.text(), 'ok');
+  ok('Static files: cached until changed, nothing outside public/; health check');
   console.log('\nAll tests passed');
 } catch (e) {
   console.error('\nFAILED:', e); process.exitCode = 1;
