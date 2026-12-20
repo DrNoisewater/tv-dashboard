@@ -11,7 +11,8 @@
   h1 { font-size: 54px; font-weight: 600; margin: 0; flex: 1; letter-spacing: -1px; }
   #clock { font-size: 54px; font-weight: 300; }
   #date { font-size: 24px; color: #9aa0b2; margin-left: 24px; padding-bottom: 10px; }
-  #grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 40px; padding: 30px 110px; }
+  /* three rows fit on screen; more scroll into view as you move down */
+  #grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 40px; padding: 30px 110px; max-height: 830px; overflow: hidden; box-sizing: border-box; }
   .tile { height: 190px; border-radius: 22px; display: flex; align-items: flex-end; padding: 22px 26px; font-size: 30px; font-weight: 600; box-sizing: border-box;
     transition: transform .14s ease, box-shadow .14s ease; box-shadow: 0 10px 30px rgba(0,0,0,.45); position: relative; overflow: hidden; }
   .tile .big { position: absolute; top: 18px; left: 24px; font-size: 64px; opacity: .9; }
@@ -48,15 +49,25 @@
   }
   function draw() {
     var g = $('grid'); g.innerHTML = '';
+    focus = Math.max(0, Math.min(focus, tiles.length - 1));
     tiles.forEach(function (t, i) {
       var el = document.createElement('div');
       el.className = 'tile' + (i === focus ? ' focus' : '');
       el.style.background = t.gameNight ? 'linear-gradient(135deg,#7a4b1c,#3b5d2a)' : 'linear-gradient(135deg,' + color(t.title) + ',#141620)';
       el.innerHTML = '<div class="big">' + (t.gameNight ? '🎲' : (t.title || '?').charAt(0)) + '</div>';
       el.appendChild(document.createTextNode(t.title));
-      el.onclick = function () { focus = i; open(); };
+      el.onclick = function () { setFocus(i); open(); };
       g.appendChild(el);
     });
+  }
+  // Moving only swaps the highlight (no redraw), which keeps older TVs responsive.
+  function setFocus(i) {
+    var els = $('grid').children;
+    if (els[focus]) els[focus].className = 'tile';
+    focus = i;
+    var el = els[focus]; if (!el) return;
+    el.className = 'tile focus';
+    if (el.scrollIntoViewIfNeeded) el.scrollIntoViewIfNeeded(false); else if (el.scrollIntoView) el.scrollIntoView(false);
   }
   function open() {
     var t = tiles[focus]; if (!t) return;
@@ -75,15 +86,16 @@
     });
   }
   document.addEventListener('keydown', function (e) {
-    var k = e.keyCode, n = tiles.length; if (!n) return;
-    if (k === 37) focus = Math.max(0, focus - 1);
-    else if (k === 39) focus = Math.min(n - 1, focus + 1);
-    else if (k === 38) focus = Math.max(0, focus - cols);
-    else if (k === 40) focus = Math.min(n - 1, focus + cols);
+    var k = e.keyCode, n = tiles.length, next = focus;
+    if (k === 10009 || k === 461) { try { tizen.application.getCurrentApplication().exit(); } catch (x) {} return; }
+    if (!n) return;
+    if (k === 37) next = Math.max(0, focus - 1);
+    else if (k === 39) next = Math.min(n - 1, focus + 1);
+    else if (k === 38) next = Math.max(0, focus - cols);
+    else if (k === 40) next = Math.min(n - 1, focus + cols);
     else if (k === 13) { open(); return; }
-    else if (k === 10009 || k === 461) { try { tizen.application.getCurrentApplication().exit(); } catch (x) {} return; }
     else return;
-    e.preventDefault(); draw();
+    e.preventDefault(); setFocus(next);
   });
   tick(); setInterval(tick, 10000); load(); setInterval(load, 5 * 60000);
 })();
