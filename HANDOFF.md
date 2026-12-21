@@ -4,7 +4,8 @@ Short and current. Not part of the Docker image (`*.md` is ignored there).
 
 ## Status (2026-12-21)
 Clean-up and smoothness pass released as v1.0.5 (PR #3). Checked against the simulated TVs only; first things to try on the real ones are listed at the end.
-Since then: quick bar moved a little lower (nearer the thumb) with a wider gap above the tabs.
+Since then: quick bar moved a little lower (nearer the thumb) with a wider gap above the tabs (v1.0.6), and it now
+moves down while full screen by the height the browser bars freed (max 90px), so the first tap no longer makes it jump up.
 
 ## What changed and why
 - **Bedroom (Samsung) could stop connecting for good** after one timed-out attempt (e.g. "Allow" not pressed within 45 s): leftover waiters swallowed the next connection's answer. Each attempt now has its own handshake listener.

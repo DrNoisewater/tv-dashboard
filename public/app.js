@@ -207,7 +207,21 @@ function quickBar(r, cls) {
 
 // Full screen: toggle in the header, and switch on with the first tap after opening.
 const canFs = () => !!document.documentElement.requestFullscreen;
-const enterFs = () => document.fullscreenElement || document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+let fsBase = 0; // page height just before going full screen
+const enterFs = () => {
+  if (document.fullscreenElement) return;
+  fsBase = innerHeight;
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+};
+// Going full screen hides the browser's bars, so the page jumps up and the quick bar moves away
+// from your thumb. Push the quick bar down by about the height that was freed (phones only; at
+// most 90px, since part of it can come from bars at the bottom), so it stays where it was.
+function fsShift() {
+  const grew = document.fullscreenElement && fsBase && matchMedia('(pointer: coarse)').matches ? innerHeight - fsBase : 0;
+  document.documentElement.style.setProperty('--fs-shift', `${Math.max(0, Math.min(90, grew))}px`);
+}
+addEventListener('resize', fsShift);
+document.addEventListener('fullscreenchange', fsShift);
 function fsButton() {
   if (!canFs()) return h('span', { style: { width: '44px' } });
   return h('button', { class: 'ghost fs', 'aria-label': 'Full screen', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : enterFs()) }, '⛶');
