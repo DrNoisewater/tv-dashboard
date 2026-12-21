@@ -2,9 +2,9 @@
 
 Short and current. Not part of the Docker image (`*.md` is ignored there).
 
-## Status (2026-12-20)
-Clean-up and smoothness pass on branch `claude/intelligent-dijkstra-ymxjqt`, built on v1.0.4. Not merged yet.
-Checked against the simulated TVs only; first things to try on the real ones are listed at the end.
+## Status (2026-12-21)
+Clean-up and smoothness pass released as v1.0.5 (PR #3). Checked against the simulated TVs only; first things to try on the real ones are listed at the end.
+Since then: quick bar moved a little lower (nearer the thumb) with a wider gap above the tabs.
 
 ## What changed and why
 - **Bedroom (Samsung) could stop connecting for good** after one timed-out attempt (e.g. "Allow" not pressed within 45 s): leftover waiters swallowed the next connection's answer. Each attempt now has its own handshake listener.
