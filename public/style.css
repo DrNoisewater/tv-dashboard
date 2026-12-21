@@ -142,10 +142,11 @@ code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px;
 }
 
 /* Quick bar: power, HDMI 1 and volume, right under the preview */
-.quickbar { display: grid; grid-template-columns: 1.3fr 1.3fr 1fr 1fr 1fr; gap: 8px; margin-top: 12px; }
-.quickbar button { height: 64px; padding: 6px 4px; font-size: 22px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 18px; }
+/* sits a little low, near the thumb, with a clear gap above the tabs so a low press doesn't open one */
+.quickbar { display: grid; grid-template-columns: 1.3fr 1.3fr 1fr 1fr 1fr; gap: 8px; margin: 24px 0 26px; }
+.quickbar button { height: 70px; padding: 6px 4px; font-size: 22px; font-weight: 600; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border-radius: 18px; }
 .quickbar button span { font-size: 11px; font-weight: 500; color: var(--muted); }
-.quickbar .pwr { width: auto; height: 64px; border-radius: 18px; }
+.quickbar .pwr { width: auto; height: 70px; border-radius: 18px; }
 .quickbar .pwr.on span { color: var(--ok); }
 .quickbar [data-mute].on { background: rgba(251,191,36,.16); border-color: rgba(251,191,36,.4); color: var(--warn); }
 header.top .fs { font-size: 22px; width: 44px; height: 44px; padding: 0; }
