@@ -1,6 +1,6 @@
 {
   "name": "tv-dashboard",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Control and customize every TV in the house from one app (LG webOS + Samsung Tizen)",
   "type": "module",
   "private": true,
