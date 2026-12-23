@@ -1,7 +1,7 @@
 // LG webOS driver: SSAP websocket (pairing prompt once on the TV), plus SSH
 // (root) for screen capture fallback and CX Home editing.
 import { connectWS } from '../ws.js';
-import { httpRequest, sshRun, wakeOnLan, tcpProbe } from '../util.js';
+import { httpRequest, sshRun, telnetRun, wakeOnLan, tcpProbe } from '../util.js';
 
 const PERMISSIONS = [
   'LAUNCH', 'LAUNCH_WEBAPP', 'APP_TO_APP', 'CLOSE', 'TEST_OPEN', 'TEST_PROTECTED',
@@ -20,6 +20,15 @@ const KEYMAP = { up: 'UP', down: 'DOWN', left: 'LEFT', right: 'RIGHT', ok: 'ENTE
   ffwd: 'FASTFORWARD', volup: 'VOLUMEUP', voldown: 'VOLUMEDOWN', mute: 'MUTE', chup: 'CHANNELUP', chdown: 'CHANNELDOWN',
   exit: 'EXIT', red: 'RED', green: 'GREEN', yellow: 'YELLOW', blue: 'BLUE' };
 
+// Same call Homebrew Channel's "System reboot" uses, with a plain reboot if the TV is still up 20 s later.
+// Homebrew's failsafe flag exists only while its startup scripts run; restarting in that window would
+// trip Failsafe Mode, so wait (up to 30 s) for it to clear. Runs detached, so it outlives the connection.
+// The quotes in TVDASH_"OK" keep telnet's echo of the command from looking like its output.
+const REBOOT_CMD = `(trap '' HUP; PATH=$PATH:/sbin:/usr/sbin; sleep 1; n=0; ` +
+  `while [ -e /var/luna/preferences/webosbrew_failsafe ] && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done; sync; ` +
+  `luna-send -n 1 -f luna://com.webos.service.tvpower/power/reboot '{"reason":"cpuCommand"}' & sleep 20; reboot) ` +
+  `</dev/null >/dev/null 2>&1 & echo TVDASH_"OK"`;
+
 export class LGDriver {
   constructor(room, save, log) {
     this.room = room; this.save = save; this.log = log;
@@ -30,7 +39,7 @@ export class LGDriver {
 
   get capabilities() {
     return { power: true, wake: true, keys: true, volume: true, apps: true, inputs: true, text: true,
-      toast: true, preview: true, cxHome: true, nowPlaying: true, setVolume: true };
+      toast: true, preview: true, reboot: true, cxHome: true, nowPlaying: true, setVolume: true };
   }
 
   async connect() {
@@ -160,6 +169,21 @@ export class LGDriver {
     if (!this.room.mac) throw new Error('Save the TV\'s MAC address first (Settings tab). Also enable "Turn on via Wi-Fi/LAN" on the TV.');
     await wakeOnLan(this.room.mac);
     return { sent: true };
+  }
+  // Full restart (needs root). Falls back to telnet, since SSH is off in Homebrew's Failsafe Mode.
+  async reboot() {
+    let via = 'SSH';
+    try {
+      const out = await sshRun(this.room, REBOOT_CMD, { timeout: 12000 });
+      if (!out.includes('TVDASH_OK')) throw new Error('the TV did not confirm');
+    } catch (e) {
+      const port = this.room.ssh?.telnetPort || 23;
+      if (!await tcpProbe(this.room.host, port)) throw new Error(`Could not reboot over SSH: ${e.message}. Check Settings → SSH, or unplug the TV for a minute.`);
+      await telnetRun(this.room.host, REBOOT_CMD, { port, expect: 'TVDASH_OK' });
+      via = 'telnet';
+    }
+    this.close_();
+    return { via };
   }
 
   async apps() {

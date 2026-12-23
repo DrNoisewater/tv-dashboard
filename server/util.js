@@ -213,5 +213,27 @@ export function sshRun(room, command, { input, timeout = 20000, binary = false }
   });
 }
 
+// ---------- telnet (Homebrew Channel's emergency root shell) ----------
+// In Failsafe Mode Homebrew Channel starts no SSH, only a telnet shell without a login.
+// Types one command into it and resolves once `expect` shows up in the output.
+export function telnetRun(host, command, { port = 23, expect, timeout = 8000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const s = net.connect({ host, port });
+    let out = '', sent = false;
+    const done = (err) => { clearTimeout(t); clearTimeout(typeT); s.destroy(); err ? reject(err) : resolve(out); };
+    const type = () => { if (!sent) { sent = true; s.write(command + '\n'); } };
+    const t = setTimeout(() => done(new Error('telnet timed out')), timeout);
+    let typeT;
+    s.on('connect', () => { typeT = setTimeout(type, 1000); }); // in case no prompt is printed
+    s.on('data', (d) => {
+      out += d.toString('latin1');
+      if (!sent) { clearTimeout(typeT); typeT = setTimeout(type, 200); }
+      else if (out.includes(expect)) done();
+    });
+    s.on('error', (e) => done(e));
+    s.on('close', () => done(new Error('telnet connection closed')));
+  });
+}
+
 export const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

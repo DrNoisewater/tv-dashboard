@@ -49,6 +49,21 @@ const roomById = (id) => cfg.rooms.find((r) => r.id === id);
 // Drop the TV connection so the next command reconnects (new IP, type or pairing).
 function resetDriver(room) { drivers.get(room.id)?.d.close_?.(); drivers.delete(room.id); }
 
+// Rooms restarting right now: { until, down }. Cleared once the TV has gone away and come back.
+const rebooting = {};
+function trackReboot(room, s) {
+  const rb = rebooting[room.id];
+  if (!rb) return;
+  if (!s.online) rb.down = true;
+  if (rb.down && s.online) {
+    delete rebooting[room.id]; delete appCache[room.id];
+    log(`${room.name}: back after the reboot`);
+  } else if (Date.now() > rb.until) {
+    delete rebooting[room.id];
+    log(`${room.name}: ${rb.down ? 'not back 4 minutes after the reboot. Try Power, or the TV\'s own remote' : 'never went offline, so the reboot may not have happened'}`);
+  } else s.rebooting = true;
+}
+
 const statusCache = {};
 async function refresh(room) {
   let s;
@@ -59,6 +74,7 @@ async function refresh(room) {
   } catch (e) {
     s = { online: false, power: 'unknown', error: e.message };
   }
+  trackReboot(room, s);
   const prev = statusCache[room.id];
   const { updated, ...prevBody } = prev || {};
   s.updated = Date.now();
@@ -83,14 +99,14 @@ async function warmApps(room) {
   try { appCache[room.id] = await driverFor(room).apps(); } catch { warmFailedAt[room.id] = Date.now(); }
 }
 
-// Check every TV every 8 s while a phone has the app open, otherwise every 30 s.
+// Check every TV every 8 s while a phone has the app open, otherwise every 30 s (4 s during a reboot).
 // Opening the app wakes the loop so it starts from fresh status.
 let lastPoll = 0, wakePoll = () => {};
 async function pollLoop() {
   for (;;) {
     await Promise.all(cfg.rooms.map(refresh));
     lastPoll = Date.now();
-    await new Promise((r) => { wakePoll = r; setTimeout(r, clients.size ? 8000 : 30000); });
+    await new Promise((r) => { wakePoll = r; setTimeout(r, Object.keys(rebooting).length ? 4000 : clients.size ? 8000 : 30000); });
   }
 }
 
@@ -281,6 +297,17 @@ async function route(req, res, url) {
       log(`${room.name}: power ${a}`);
       setTimeout(() => refresh(room), 3000); setTimeout(() => refresh(room), 12000);
       return send(res, 200, r || { ok: true });
+    }
+    case 'POST reboot': {
+      if (!d.capabilities.reboot) return send(res, 400, { error: 'This TV cannot be rebooted over the network' });
+      if (rebooting[room.id]) return send(res, 409, { error: `${room.name} is already rebooting` });
+      rebooting[room.id] = { until: Date.now() + 4 * 60_000, down: false };
+      try {
+        const r = await d.reboot();
+        log(`${room.name}: rebooting${r.via === 'telnet' ? ' (over telnet, because SSH did not work)' : ''}`);
+        wakePoll();
+        return send(res, 200, r);
+      } catch (e) { delete rebooting[room.id]; refresh(room); throw e; }
     }
     case 'POST volume': { const r = await d.setVolume(body.value); refreshSoon(room, 1200); return send(res, 200, r); }
     case 'GET apps': {

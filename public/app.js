@@ -93,6 +93,7 @@ function stateText(r) {
   const s = r.status;
   if (!s) return ['', 'Checking…'];
   if (!r.host) return ['off', 'Not found yet'];
+  if (s.rebooting) return ['standby', 'Rebooting…'];
   if (!s.online) return ['off', 'Off or unreachable'];
   if (s.power === 'standby') return ['standby', 'Standby'];
   if (s.power === 'screen-off') return ['standby', 'Screen off'];
@@ -146,6 +147,15 @@ async function power(r, action = 'toggle') {
   buzz();
   const res = await api(`/api/rooms/${r.id}/power`, { body: { action } });
   toast(res.hint ? `Wake signal sent. ${res.hint}` : res.sent ? 'Wake signal sent' : 'Done');
+}
+
+function askReboot(r) {
+  const yes = h('button', { class: 'danger', style: { marginTop: '14px', width: '100%', padding: '14px' }, onclick: run(async () => {
+    yes.disabled = true; yes.textContent = 'Sending…';
+    try { await api(`/api/rooms/${r.id}/reboot`, { body: {} }); } finally { bg.close(); }
+  }, 'Rebooting. This takes a minute or two.') }, '↻ Reboot now');
+  const bg = sheet(`Reboot ${r.name}?`, h('p', { class: 'muted', style: { margin: '8px 0 0' } },
+    'This fully restarts the TV and closes whatever is playing.'), yes);
 }
 
 // ---------- room view ----------
@@ -377,9 +387,10 @@ function tabRemote(r, el) {
     el.append(h('div', { class: 'sec' }, h('h3', {}, 'On-screen message'), h('div', { class: 'row' }, inp, btn)));
   }
   if (r.type === 'lg') {
-    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Screen'), h('div', { class: 'chips' },
+    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Screen and power'), h('div', { class: 'chips' },
       h('button', { onclick: run(() => power(r, 'screenOff')) }, 'Screen off (audio keeps playing)'),
-      h('button', { onclick: run(() => power(r, 'screenOn')) }, 'Screen on'))));
+      h('button', { onclick: run(() => power(r, 'screenOn')) }, 'Screen on'),
+      c.reboot ? h('button', { class: 'danger', onclick: () => askReboot(r) }, '↻ Reboot TV') : null)));
   }
 }
 
