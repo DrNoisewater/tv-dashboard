@@ -195,7 +195,11 @@ async function route(req, res, url) {
         const d = driverFor(room);
         if (b.action === 'off') { if (!statusCache[room.id]?.online) return { id: room.id, skipped: 'already off' }; await d.powerOff(); }
         else if (b.action === 'on') await d.powerOn();
-        else if (b.action === 'toast') await d.toast(b.message);
+        else if (b.action === 'toast') {
+          if (!d.capabilities.toast) return { id: room.id, skipped: "can't show messages" };
+          if (!statusCache[room.id]?.online && !(await refresh(room)).online) return { id: room.id, skipped: 'is off' };
+          await d.toast(b.message);
+        }
         else if (b.action === 'gamenight') await launchGameNight(room);
         else if (b.action === 'mute') await d.key('mute');
         return { id: room.id, ok: true };

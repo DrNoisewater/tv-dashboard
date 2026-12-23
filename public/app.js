@@ -97,14 +97,20 @@ function renderHome() {
     h('div', { class: 'wrap' },
       h('div', { class: 'allbar' },
         h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻  All off'),
-        h('button', { onclick: () => askText('Message to every TV that supports it', (m) => api('/api/all', { body: { action: 'toast', message: m } }).then(summarize)) }, '💬  Message')),
+        h('button', { onclick: askMessage }, '💬  Message')),
       h('div', { class: 'rooms' }, S.rooms.map(roomCard)),
       h('p', { class: 'small muted', style: { marginTop: '22px' } }, 'Tip: add this page to your home screen for a full-screen app.')));
 }
-function summarize(res) {
-  const bad = res.results.filter((x) => x.error);
-  if (bad.length) toast(bad.map((b) => `${room(b.id)?.name}: ${b.error}`).join(' · '), true);
-  return 'Done';
+const askMessage = () => askText('Message to every TV', messageAll);
+async function messageAll(text) {
+  const message = text.trim();
+  if (!message) throw new Error('Type a message first');
+  const { results } = await api('/api/all', { body: { action: 'toast', message } });
+  const name = (x) => room(x.id)?.name || x.id;
+  const shown = results.filter((x) => x.ok).map(name).join(', '), failed = results.filter((x) => x.error).map((x) => `${name(x)}: ${x.error}`);
+  if (!shown) throw new Error(`Not shown. ${[...failed, ...results.filter((x) => x.skipped).map((x) => `${name(x)} ${x.skipped}`)].join(' · ')}`);
+  if (failed.length) throw new Error(`Shown on ${shown}, but not everywhere. ${failed.join(' · ')}`);
+  return `Shown on ${shown}`;
 }
 
 function roomCard(r) {
@@ -190,8 +196,10 @@ function otherTvs(home) {
   if (!others.length) return null;
   return h('div', { class: 'sec othertvs' },
     h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other TVs'),
-      h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs'),
-      h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
+      h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs')),
+    h('div', { class: 'row' },
+      h('button', { class: 'grow', onclick: askMessage }, '💬 Message'),
+      h('button', { class: 'grow danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
     h('div', { class: 'otherlist' }, others.map((x) => {
       const [ocls, otext] = stateText(x);
       return h('button', { class: 'card otheritem', 'data-other': x.id, onclick: () => go(x.id) },
@@ -517,7 +525,7 @@ function legacyPair(r) {
 // ---------- global ----------
 function askText(title, fn, value = '') {
   const inp = h('input', { value });
-  const bg = sheet(title, inp, h('button', { class: 'primary', style: { marginTop: '12px', width: '100%' }, onclick: run(async () => { await fn(inp.value); bg.remove(); }, 'Done') }, 'OK'));
+  const bg = sheet(title, inp, h('button', { class: 'primary', style: { marginTop: '12px', width: '100%' }, onclick: run(async () => { const said = await fn(inp.value); bg.remove(); return said; }, (said) => typeof said === 'string' ? said : 'Done') }, 'OK'));
   setTimeout(() => inp.focus(), 50);
 }
 
