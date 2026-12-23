@@ -25,6 +25,8 @@ moves down while full screen by the height the browser bars freed (max 90px), so
 - **Static files** use ETags (304 when unchanged). PNG app icons added; the icon's TV stand now renders.
 - Removed the unused room-card home screen code and styles.
 
+- **Reboot TV** (LG, Remote tab): `tvpower/power/reboot` over SSH, as Homebrew Channel does, then a plain `reboot` if the TV is still up 20 s later. Waits up to 30 s for Homebrew's startup flag to clear first, to avoid tripping Failsafe Mode. Falls back to telnet, since Failsafe Mode starts no SSH. Status shows "Rebooting…" until the TV has gone away and come back. Tested against simulated TVs only. Samsungs left out: no confirmed network reboot.
+
 ## Ideas not done
 - SSH connection reuse (ControlMaster) would make the SSH live preview faster; needs trying on the real LG first.
 - Old `apps.js.before-dashboard-*` backups pile up on the TV; pruning would delete files, so left alone.

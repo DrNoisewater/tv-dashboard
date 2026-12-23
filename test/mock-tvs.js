@@ -2,6 +2,7 @@
 // so the drivers and API can be exercised without real TVs.
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { execSync } from 'node:child_process';
@@ -78,6 +79,18 @@ export function startMocks() {
     });
   });
   lg.listen(3000, '127.0.0.2');
+  const lgSockets = new Set();
+  lg.on('connection', (s) => { lgSockets.add(s); s.on('close', () => lgSockets.delete(s)); });
+  // Homebrew Channel's root telnet shell (real one is port 23): prompt, echo, then the output
+  const telnet = net.createServer((s) => {
+    s.on('error', () => {});
+    s.write(Buffer.concat([Buffer.from([255, 253, 1, 255, 251, 1]), Buffer.from('\r\n# ')]));
+    s.on('data', (d) => {
+      events.push(['lg-telnet', d.toString()]);
+      s.write(d.toString()); setTimeout(() => s.write('TVDASH_OK\r\n# '), 50);
+    });
+  });
+  telnet.listen(2323, '127.0.0.2');
 
   // ---------- Samsung Q60T ----------
   const dir = fs.mkdtempSync('/tmp/mockcert-');
@@ -105,5 +118,9 @@ export function startMocks() {
     setTimeout(() => send(JSON.stringify({ event: 'ms.channel.connect', data: hasToken ? {} : { token: '12345678' } })), hasToken ? 10 : 300);
   });
   wss.listen(8002, '127.0.0.3');
-  return () => { lg.close(); rest.close(); wss.close(); };
+  const stop = () => { lg.close(); telnet.close(); rest.close(); wss.close(); };
+  stop.lgDown = () => new Promise((r) => { lg.close(r); for (const s of lgSockets) s.destroy(); });
+  stop.lgUp = () => new Promise((r) => lg.listen(3000, '127.0.0.2', r));
+  stop.telnetDown = () => new Promise((r) => telnet.close(r));
+  return stop;
 }
