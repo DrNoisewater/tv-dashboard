@@ -82,6 +82,7 @@ async def handle(req):
 
 
 async def main():
+    tasks = set()  # keep a reference so running requests are not garbage-collected
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
@@ -103,7 +104,9 @@ async def main():
             sys.stdout.write(json.dumps(out) + "\n")
             sys.stdout.flush()
 
-        asyncio.create_task(run())
+        task = asyncio.create_task(run())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,9 @@ const h = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const S = { rooms: [], gameNight: {}, log: [], view: location.hash.slice(1) || '', tab: {}, apps: {}, inputs: {}, cx: null, preview: {} };
+// Every open starts on the Living Room LG's Remote tab, whatever page was last shown.
+if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+const S = { rooms: [], gameNight: {}, log: [], view: '', tab: {}, apps: {}, preview: {}, version: '' };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { method: opts.method || (opts.body ? 'POST' : 'GET'),
@@ -27,17 +29,26 @@ async function api(path, opts = {}) {
 let toastT;
 function toast(msg, err) {
   document.querySelectorAll('.toast').forEach((t) => t.remove());
-  const t = h('div', { class: 'toast' + (err ? ' err' : '') }, msg);
+  const t = h('div', { class: 'toast' + (err ? ' err' : ''), role: 'status' }, msg);
   document.body.append(t); clearTimeout(toastT); toastT = setTimeout(() => t.remove(), err ? 6000 : 2200);
 }
 const run = (fn, ok) => async (...a) => { try { const r = await fn(...a); if (ok) toast(typeof ok === 'function' ? ok(r) : ok); return r; } catch (e) { toast(e.message, true); } };
 const room = (id) => S.rooms.find((r) => r.id === id);
 const buzz = () => navigator.vibrate?.(8);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Enter on the phone keyboard does the same as the button beside the field.
+function onEnter(input, btn) {
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); btn.click(); } });
+}
 
 function sheet(title, ...content) {
-  const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) bg.remove(); } },
-    h('div', { class: 'sheet' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, title), h('button', { class: 'ghost', onclick: () => bg.remove() }, 'Close')), ...content));
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const bg = h('div', { class: 'sheet-bg', onclick: (e) => { if (e.target === bg) close(); } },
+    h('div', { class: 'sheet', role: 'dialog', 'aria-label': title }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, title), h('button', { class: 'ghost', onclick: close }, 'Close')), ...content));
+  document.addEventListener('keydown', onKey);
   document.body.append(bg);
+  bg.close = close;
   return bg;
 }
 
@@ -49,15 +60,26 @@ async function load() {
 }
 function listen() {
   const es = new EventSource('/api/events');
-  es.addEventListener('status', (e) => {
-    const { id, status } = JSON.parse(e.data);
-    const r = room(id); if (!r) return;
-    const before = JSON.stringify(r.status);
-    r.status = status;
-    if (before !== JSON.stringify(status)) patchStatus(r);
+  // Sent on every (re)connect: catch up on status, and load a new version if one was just deployed.
+  es.addEventListener('hello', (e) => {
+    const { version, status } = JSON.parse(e.data);
+    if (version && S.version && version !== S.version) return reloadWhenIdle();
+    for (const [id, st] of Object.entries(status || {})) setStatus(id, st);
   });
+  es.addEventListener('status', (e) => { const { id, status } = JSON.parse(e.data); setStatus(id, status); });
   es.addEventListener('log', (e) => { S.log.push(JSON.parse(e.data)); if (S.log.length > 200) S.log.shift(); });
   es.onerror = () => {};
+}
+function setStatus(id, status) {
+  const r = room(id); if (!r) return;
+  const before = JSON.stringify({ ...r.status, updated: 0 });
+  r.status = status;
+  if (before !== JSON.stringify({ ...status, updated: 0 })) patchStatus(r);
+}
+let reloadPending = false;
+function reloadWhenIdle() {
+  const busy = document.hidden || document.querySelector('.sheet-bg') || document.activeElement?.matches?.('input, textarea, select');
+  if (busy) reloadPending = true; else location.reload();
 }
 
 const COLORS = ['#e50914', '#ff0033', '#113ccf', '#1db954', '#6d3cff', '#00a8e1', '#ff7a00', '#0f9d58', '#c2185b'];
@@ -71,86 +93,51 @@ function stateText(r) {
   const s = r.status;
   if (!s) return ['', 'Checking…'];
   if (!r.host) return ['off', 'Not found yet'];
+  if (s.rebooting) return ['standby', 'Rebooting…'];
   if (!s.online) return ['off', 'Off or unreachable'];
   if (s.power === 'standby') return ['standby', 'Standby'];
   if (s.power === 'screen-off') return ['standby', 'Screen off'];
   return ['on', s.appName ? `Now: ${s.appName}` : 'On'];
 }
+const shortId = (id) => String(id).split('.').pop();
+const appTitle = (r, id) => S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id);
 
 // ---------- render ----------
-const primaryRoom = () => S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
+const primaryRoom = () => S.rooms.find((r) => r.id === 'living') || S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
+const currentRoom = () => room(S.view) || primaryRoom();
 function render() {
-  const app = $('#app'); app.innerHTML = '';
-  const home = primaryRoom();
-  if (!home) { app.append(renderHome()); return; }
-  const r = room(S.view) || home;
-  app.append(renderRoom(r, r.id === home.id));
+  const app = $('#app'); app.replaceChildren();
+  const r = currentRoom();
+  if (!r) { app.append(h('div', { class: 'wrap' }, h('div', { class: 'note warn' }, 'No TVs are set up yet.'))); return; }
+  app.append(renderRoom(r, r.id === primaryRoom().id));
 }
+// Coming back to the app after a while counts as opening it again.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (reloadPending) { location.reload(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 60000 && !document.querySelector('.sheet-bg')) {
+    S.tab = {};
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    S.view = ''; render(); window.scrollTo(0, 0);
+  }
+});
 window.addEventListener('hashchange', () => { S.view = location.hash.slice(1); render(); window.scrollTo(0, 0); });
 const go = (id) => { location.hash = id || ''; };
 
-function renderHome() {
-  return h('div', {},
-    h('header', { class: 'top' }, h('h1', {}, 'TVs'),
-      h('button', { onclick: findTvs }, 'Find TVs'),
-      h('button', { onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')),
-    h('div', { class: 'wrap' },
-      h('div', { class: 'allbar' },
-        h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻  All off'),
-        h('button', { onclick: askMessage }, '💬  Message')),
-      h('div', { class: 'rooms' }, S.rooms.map(roomCard)),
-      h('p', { class: 'small muted', style: { marginTop: '22px' } }, 'Tip: add this page to your home screen for a full-screen app.')));
-}
-const askMessage = () => askText('Message to every TV', messageAll);
-async function messageAll(text) {
-  const message = text.trim();
-  if (!message) throw new Error('Type a message first');
-  const { results } = await api('/api/all', { body: { action: 'toast', message } });
-  const name = (x) => room(x.id)?.name || x.id;
-  const shown = results.filter((x) => x.ok).map(name).join(', '), failed = results.filter((x) => x.error).map((x) => `${name(x)}: ${x.error}`);
-  if (!shown) throw new Error(`Not shown. ${[...failed, ...results.filter((x) => x.skipped).map((x) => `${name(x)} ${x.skipped}`)].join(' · ')}`);
-  if (failed.length) throw new Error(`Shown on ${shown}, but not everywhere. ${failed.join(' · ')}`);
-  return `Shown on ${shown}`;
-}
-
-function roomCard(r) {
-  const [cls, text] = stateText(r);
-  const fav = (r.favorites || []).slice(0, 6);
-  const el = h('div', { class: 'card room-card', 'data-room': r.id, onclick: (e) => { if (!e.target.closest('button')) go(r.id); } },
-    h('div', { class: 'art' }),
-    h('div', { class: 'row' },
-      h('div', { class: 'grow' }, h('h2', {}, r.name), h('div', { class: 'model' }, `${r.model}${r.host ? ' · ' + r.host : ''}`)),
-      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power' }, '⏻')),
-    h('div', { class: 'now' }, h('span', { class: 'dot ' + cls, 'data-dot': '1' }), h('span', { 'data-text': '1' }, text)),
-    fav.length && r.capabilities.apps ? h('div', { class: 'quick' }, fav.map((id) =>
-      h('button', { onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id } }), 'Opening…') }, S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id)))) : null);
-  if (r.capabilities.preview && cls === 'on') loadThumb(r, el.querySelector('.art'));
-  return el;
-}
-const shortId = (id) => String(id).split('.').pop();
-
-async function loadThumb(r, el) {
-  const last = S.preview[r.id];
-  if (last && Date.now() - last.t < 60000) { el.style.backgroundImage = `url(${last.url})`; return; }
-  try {
-    const res = await fetch(`/api/rooms/${r.id}/preview`);
-    if (!res.ok) return;
-    const url = URL.createObjectURL(await res.blob());
-    S.preview[r.id] = { url, t: Date.now() };
-    el.style.backgroundImage = `url(${url})`;
-  } catch {}
-}
-
+// Live status arrives every few seconds: update just the bits that show it.
 function patchStatus(r) {
-  const main = room(S.view) || primaryRoom();
-  if (main && r.id === main.id) {
-    const [cls, text] = stateText(r);
+  const [cls, text] = stateText(r);
+  if (r.id === currentRoom()?.id) {
     const d = $('[data-roomdot]'); if (d) d.className = 'dot ' + cls;
     const t = $('[data-roomtext]'); if (t) t.textContent = text;
+    const p = $('[data-pwr]'); if (p) p.classList.toggle('on', cls === 'on');
+    const m = $('[data-mute]'); if (m) m.classList.toggle('on', !!r.status?.muted);
+    if (volumeCtl?.roomId === r.id && r.status?.volume != null) volumeCtl.set(r.status.volume);
+    if (cls === 'on' && previewCtl?.roomId === r.id) previewCtl.wake();
   }
   const item = document.querySelector(`[data-other="${r.id}"]`);
   if (item) {
-    const [cls, text] = stateText(r);
     item.querySelector('.dot').className = 'dot ' + cls;
     const t = item.querySelector('[data-othertext]'); if (t) t.textContent = text;
   }
@@ -162,33 +149,95 @@ async function power(r, action = 'toggle') {
   toast(res.hint ? `Wake signal sent. ${res.hint}` : res.sent ? 'Wake signal sent' : 'Done');
 }
 
+function askReboot(r) {
+  const yes = h('button', { class: 'danger', style: { marginTop: '14px', width: '100%', padding: '14px' }, onclick: run(async () => {
+    yes.disabled = true; yes.textContent = 'Sending…';
+    try { await api(`/api/rooms/${r.id}/reboot`, { body: {} }); } finally { bg.close(); }
+  }, 'Rebooting. This takes a minute or two.') }, '↻ Reboot now');
+  const bg = sheet(`Reboot ${r.name}?`, h('p', { class: 'muted', style: { margin: '8px 0 0' } },
+    'This fully restarts the TV and closes whatever is playing.'), yes);
+}
+
 // ---------- room view ----------
 const TABS = { remote: 'Remote', apps: 'Apps', custom: 'Customize', settings: 'Settings' };
+const FILL = { remote: tabRemote, apps: tabApps, custom: tabCustom, settings: tabSettings };
 function renderRoom(r, isHome) {
   const tab = S.tab[r.id] || 'remote';
   const [cls, text] = stateText(r);
-  const body = h('div', {});
   const wrap = h('div', { class: 'wrap' },
     h('div', { class: 'roomgrid' },
       h('div', {}, renderTop(r), h('div', { class: 'row small', style: { marginTop: '10px' } },
         h('span', { class: 'dot ' + cls, 'data-roomdot': '1' }), h('span', { 'data-roomtext': '1' }, text),
-        h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model))),
+        h('span', { class: 'grow' }), h('span', { class: 'muted' }, r.model)),
+        quickBar(r, cls)),
       h('div', {},
         h('div', { class: 'tabs' }, Object.entries(TABS).map(([k, v]) =>
-          h('button', { class: k === tab ? 'active' : '', onclick: () => { S.tab[r.id] = k; render(); } }, v))),
-        body)));
+          h('button', { class: k === tab ? 'active' : '', 'data-tab': k, onclick: () => showTab(r, k) }, v))),
+        h('div', { id: 'tabbody' }))));
   const view = h('div', {},
     h('header', { class: 'top' },
       isHome
         ? h('button', { class: 'ghost', onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')
         : h('button', { class: 'ghost', onclick: () => go('') }, '‹ ' + primaryRoom().name),
       h('h1', {}, r.name),
-      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), onclick: run(() => power(r)) }, '⏻')),
+      fsButton()),
     wrap);
-  const fill = { remote: tabRemote, apps: tabApps, custom: tabCustom, settings: tabSettings }[tab];
-  fill(r, body);
+  FILL[tab](r, $('#tabbody', view));
   if (isHome) wrap.append(otherTvs(r));
   return view;
+}
+
+// Switching tabs redraws only the tab itself, so the preview (and Live) keep running.
+function showTab(r, k) {
+  S.tab[r.id] = k;
+  document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === k));
+  const old = $('#tabbody');
+  if (!old) { render(); return; }
+  // A fresh element: anything still loading for the old tab lands in the detached one.
+  const body = h('div', { id: 'tabbody' });
+  old.replaceWith(body);
+  FILL[k](r, body);
+  // If the tab bar is stuck at the top, start the new tab just below it.
+  const tabs = $('.tabs'), gap = body.getBoundingClientRect().top - tabs.getBoundingClientRect().bottom;
+  if (gap < 0) window.scrollBy(0, gap - 14);
+}
+function tabRefresh(r) { if (currentRoom()?.id === r.id) showTab(r, S.tab[r.id] || 'remote'); }
+
+// Most-used controls, right under the preview: power, HDMI 1, volume.
+const HDMI1 = { lg: 'HDMI_1', samsung: 'KEY_HDMI1', 'samsung-legacy': 'KEY_HDMI1' };
+function quickBar(r, cls) {
+  const hdmi = HDMI1[r.type];
+  const mute = keyBtn(r, 'mute', '🔇', r.status?.muted ? 'on' : '', 'Mute');
+  mute.dataset.mute = '1';
+  return h('div', { class: 'quickbar' },
+    h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power' }, '⏻', h('span', {}, 'Power')),
+    hdmi ? h('button', { class: 'hdmi', onclick: run(() => { buzz(); return api(`/api/rooms/${r.id}/input`, { body: { id: hdmi } }); }, 'Switched to HDMI 1') }, 'HDMI 1', h('span', {}, 'Input')) : null,
+    keyBtn(r, 'voldown', '−', '', 'Volume down'), mute, keyBtn(r, 'volup', '+', '', 'Volume up'));
+}
+
+// Full screen: toggle in the header, and switch on with the first tap after opening.
+const canFs = () => !!document.documentElement.requestFullscreen;
+let fsBase = 0; // page height just before going full screen
+const enterFs = () => {
+  if (document.fullscreenElement) return;
+  fsBase = innerHeight;
+  document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
+};
+// Going full screen hides the browser's bars, so the page jumps up and the quick bar moves away
+// from your thumb. Push the quick bar down by about the height that was freed (phones only; at
+// most 90px, since part of it can come from bars at the bottom), so it stays where it was.
+function fsShift() {
+  const grew = document.fullscreenElement && fsBase && matchMedia('(pointer: coarse)').matches ? innerHeight - fsBase : 0;
+  document.documentElement.style.setProperty('--fs-shift', `${Math.max(0, Math.min(90, grew))}px`);
+}
+addEventListener('resize', fsShift);
+document.addEventListener('fullscreenchange', fsShift);
+function fsButton() {
+  if (!canFs()) return h('span', { style: { width: '44px' } });
+  return h('button', { class: 'ghost fs', 'aria-label': 'Full screen', onclick: () => (document.fullscreenElement ? document.exitFullscreen() : enterFs()) }, '⛶');
+}
+if (canFs() && !matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches) {
+  document.addEventListener('pointerup', enterFs, { once: true, capture: true });
 }
 
 function otherTvs(home) {
@@ -198,7 +247,7 @@ function otherTvs(home) {
     h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other TVs'),
       h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs')),
     h('div', { class: 'row' },
-      h('button', { class: 'grow', onclick: askMessage }, '💬 Message'),
+      h('button', { class: 'grow', onclick: () => askText('Message to every TV', messageAll) }, '💬 Message'),
       h('button', { class: 'grow danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
     h('div', { class: 'otherlist' }, others.map((x) => {
       const [ocls, otext] = stateText(x);
@@ -208,43 +257,114 @@ function otherTvs(home) {
     })));
 }
 
-let previewTimer = null;
+// Only some TVs can show a message, so say where it appeared. An error keeps the text box open.
+async function messageAll(text) {
+  const message = text.trim();
+  if (!message) throw new Error('Type a message first');
+  const { results } = await api('/api/all', { body: { action: 'toast', message } });
+  const name = (x) => room(x.id)?.name || x.id;
+  const shown = results.filter((x) => x.ok).map(name).join(', ');
+  const failed = results.filter((x) => x.error).map((x) => `${name(x)}: ${x.error}`);
+  if (!shown) throw new Error(`Not shown. ${[...failed, ...results.filter((x) => x.skipped).map((x) => `${name(x)} ${x.skipped}`)].join(' · ')}`);
+  toast([`Shown on ${shown}`, ...failed].join(' · '), failed.length > 0);
+}
+
+// ---------- live preview ----------
+// One frame at a time per TV. Each new frame is decoded before it replaces the old one (no blank
+// flash), and the old frame's memory is released, so Live can run for as long as you like.
+let previewCtl = null;
+const shotBusy = {};
+async function takeShot(r) {
+  if (shotBusy[r.id]) return;
+  shotBusy[r.id] = true;
+  try {
+    const res = await fetch(`/api/rooms/${r.id}/preview?t=${Date.now()}`);
+    if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || 'no preview'); }
+    const url = URL.createObjectURL(await res.blob());
+    const img = new Image(); img.src = url;
+    await img.decode().catch(() => {});
+    const old = S.preview[r.id]?.url;
+    S.preview[r.id] = { url, t: Date.now() };
+    if (previewCtl?.roomId === r.id) previewCtl.show(url);
+    if (old) URL.revokeObjectURL(old);
+  } catch (e) { if (previewCtl?.roomId === r.id) previewCtl.fail(e.message); }
+  finally { shotBusy[r.id] = false; }
+}
+
 function renderTop(r) {
-  clearInterval(previewTimer);
+  previewCtl?.stop(); previewCtl = null;
   if (!r.capabilities.preview) {
     return h('div', { class: 'card nowcard' },
       h('div', { style: { fontSize: '34px' } }, '📺'),
       h('div', {}, h('b', {}, r.name), h('div', { class: 'small muted' },
         r.type === 'samsung-legacy' ? 'This 2015 Samsung allows remote keys only, with no screen capture.' : 'Samsung TVs do not allow screen capture over the network. The current app is shown when it is known.')));
   }
-  const box = h('div', { class: 'preview' }, 'Live preview');
-  let live = false;
-  const shot = async () => {
-    try {
-      const res = await fetch(`/api/rooms/${r.id}/preview?t=${Date.now()}`);
-      if (!res.ok) { const j = await res.json().catch(() => ({})); throw new Error(j.error || 'no preview'); }
-      const url = URL.createObjectURL(await res.blob());
-      box.style.backgroundImage = `url(${url})`; box.firstChild.nodeType === 3 && (box.firstChild.textContent = '');
-      S.preview[r.id] = { url, t: Date.now() };
-    } catch (e) { box.firstChild.nodeType === 3 && (box.firstChild.textContent = e.message); }
+  const label = h('span', {}, 'Live preview');
+  const box = h('div', { class: 'preview' }, label);
+  let live = false, timer = null;
+  const ctl = previewCtl = {
+    roomId: r.id, hasImage: false,
+    show(url) { box.style.backgroundImage = `url(${url})`; label.textContent = ''; ctl.hasImage = true; },
+    fail(msg) { if (!ctl.hasImage) label.textContent = msg; else if (!live) toast(msg, true); },
+    stop() { live = false; clearTimeout(timer); },
+    wake() { if (!ctl.hasImage && !live) takeShot(r); }
+  };
+  // About one frame every 2.5 s; a slow capture is never overlapped, and nothing is captured while the app is hidden.
+  const loop = async () => {
+    const t0 = Date.now();
+    if (!document.hidden) await takeShot(r);
+    if (live) timer = setTimeout(loop, Math.max(300, 2500 - (Date.now() - t0)));
   };
   const liveBtn = h('button', { onclick: () => {
     live = !live; liveBtn.textContent = live ? '■ Stop live' : '● Live';
-    clearInterval(previewTimer); if (live) { shot(); previewTimer = setInterval(shot, 2500); }
+    clearTimeout(timer); if (live) loop();
   } }, '● Live');
-  box.append(h('div', { class: 'bar' }, h('button', { onclick: shot }, '↻ Snapshot'), liveBtn));
-  if (r.status?.online) shot();
-  return h('div', {}, box, h('p', { class: 'small muted', style: { margin: '6px 2px 0' } }, 'Streaming apps with copy protection (Netflix, Disney+) show black in captures.'));
+  box.append(h('div', { class: 'bar' }, h('button', { onclick: () => takeShot(r) }, '↻ Snapshot'), liveBtn));
+  // Show the last frame straight away; fetch a fresh one if it is old.
+  const last = S.preview[r.id];
+  if (last) ctl.show(last.url);
+  if (r.status?.online && (!last || Date.now() - last.t > 20000)) takeShot(r);
+  return h('div', {}, box, h('p', { class: 'small muted', style: { margin: '6px 2px 0', fontSize: '11px' } }, 'Netflix, Disney+ etc. show black in captures.'));
 }
 
-function keyBtn(r, key, label, cls) {
-  return h('button', { class: cls, onclick: run(async () => { buzz(); await api(`/api/rooms/${r.id}/key`, { body: { key } }); }) }, label);
+// ---------- remote ----------
+// Keys that repeat while held down, like on a real remote.
+const REPEATS = new Set(['up', 'down', 'left', 'right', 'volup', 'voldown', 'chup', 'chdown']);
+function keyBtn(r, key, label, cls, aria) {
+  const send = () => api(`/api/rooms/${r.id}/key`, { body: { key } });
+  const b = h('button', { class: cls || null, 'aria-label': aria, onclick: run(async () => {
+    if (b.dataset.held) { delete b.dataset.held; return; } // the hold already sent its presses
+    buzz(); await send();
+  }) }, label);
+  if (REPEATS.has(key)) holdToRepeat(b, send);
+  return b;
+}
+// Hold for 0.4 s to repeat. Each press waits for the previous one, so nothing keeps
+// arriving at the TV after you let go.
+function holdToRepeat(btn, send) {
+  let timer = null, holding = false, x0 = 0, y0 = 0;
+  const stop = () => { clearTimeout(timer); holding = false; };
+  btn.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    stop(); delete btn.dataset.held; x0 = e.clientX; y0 = e.clientY;
+    timer = setTimeout(async () => {
+      holding = true; btn.dataset.held = '1';
+      while (holding) {
+        buzz();
+        try { await send(); } catch (err) { toast(err.message, true); break; }
+        await sleep(110);
+      }
+    }, 400);
+  });
+  btn.addEventListener('pointermove', (e) => { if (Math.hypot(e.clientX - x0, e.clientY - y0) > 14) stop(); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, stop);
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 function tabRemote(r, el) {
   const c = r.capabilities;
   const dpad = h('div', { class: 'dpad' },
-    keyBtn(r, 'up', '▲', 'u'), keyBtn(r, 'left', '◀', 'l'), keyBtn(r, 'ok', 'OK', 'ok'), keyBtn(r, 'right', '▶', 'r'), keyBtn(r, 'down', '▼', 'd'));
+    keyBtn(r, 'up', '▲', 'u', 'Up'), keyBtn(r, 'left', '◀', 'l', 'Left'), keyBtn(r, 'ok', 'OK', 'ok'), keyBtn(r, 'right', '▶', 'r', 'Right'), keyBtn(r, 'down', '▼', 'd', 'Down'));
   // swipe on the d-pad = arrows
   let sx, sy;
   dpad.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
@@ -257,83 +377,102 @@ function tabRemote(r, el) {
   el.append(h('div', { class: 'remote' },
     h('div', { class: 'keys' }, keyBtn(r, 'back', '↩ Back'), keyBtn(r, 'home', '⌂ Home'), keyBtn(r, r.type === 'lg' ? 'settings' : 'menu', '☰ Menu')),
     dpad,
-    h('div', { class: 'vol' },
-      h('div', { class: 'stack' }, keyBtn(r, 'volup', 'Vol +'), keyBtn(r, 'mute', 'Mute'), keyBtn(r, 'voldown', 'Vol −')),
-      h('div', { class: 'stack' }, keyBtn(r, 'chup', 'Ch +'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chdown', 'Ch −'))),
+    h('div', { class: 'keys' }, keyBtn(r, 'chdown', 'Ch −', '', 'Channel down'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chup', 'Ch +', '', 'Channel up')),
     c.setVolume ? volumeSlider(r) : null,
-    h('div', { class: 'keys' }, keyBtn(r, 'rewind', '⏪'), keyBtn(r, 'play', '▶'), keyBtn(r, 'pause', '⏸'),
-      keyBtn(r, 'stop', '⏹'), keyBtn(r, 'ffwd', '⏩'), keyBtn(r, 'exit', 'Exit'))));
+    h('div', { class: 'keys' }, keyBtn(r, 'rewind', '⏪', '', 'Rewind'), keyBtn(r, 'play', '▶', '', 'Play'), keyBtn(r, 'pause', '⏸', '', 'Pause'),
+      keyBtn(r, 'stop', '⏹', '', 'Stop'), keyBtn(r, 'ffwd', '⏩', '', 'Fast forward'), keyBtn(r, 'exit', 'Exit'))));
 
   const inputs = h('div', { class: 'chips' }, h('span', { class: 'small muted' }, 'Loading…'));
   el.append(h('div', { class: 'sec' }, h('h3', {}, 'Inputs'), inputs));
   api(`/api/rooms/${r.id}/inputs`).then(({ inputs: list }) => {
-    inputs.innerHTML = '';
-    for (const i of list) inputs.append(h('button', { onclick: run(() => api(`/api/rooms/${r.id}/input`, { body: { id: i.id } }), `Switched to ${i.label}`) }, i.label + (i.connected ? ' ●' : '')));
-  }).catch((e) => { inputs.innerHTML = ''; inputs.append(h('span', { class: 'small muted' }, e.message)); });
+    inputs.replaceChildren(...list.map((i) => h('button', { onclick: run(() => api(`/api/rooms/${r.id}/input`, { body: { id: i.id } }), `Switched to ${i.label}`) }, i.label + (i.connected ? ' ●' : ''))));
+  }).catch((e) => { inputs.replaceChildren(h('span', { class: 'small muted' }, e.message)); });
 
   if (c.text) {
-    const inp = h('input', { placeholder: 'Type into the focused search box on the TV' });
-    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Keyboard'), h('div', { class: 'row' }, inp,
-      h('button', { class: 'primary', onclick: run(async () => { await api(`/api/rooms/${r.id}/text`, { body: { text: inp.value, enter: true } }); inp.value = ''; }, 'Sent') }, 'Send'))));
+    const inp = h('input', { placeholder: 'Type into the focused search box on the TV', enterkeyhint: 'send' });
+    const btn = h('button', { class: 'primary', onclick: run(async () => { await api(`/api/rooms/${r.id}/text`, { body: { text: inp.value, enter: true } }); inp.value = ''; }, 'Sent') }, 'Send');
+    onEnter(inp, btn);
+    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Keyboard'), h('div', { class: 'row' }, inp, btn)));
   }
   if (c.toast) {
-    const inp = h('input', { placeholder: 'e.g. Dinner is ready!' });
-    el.append(h('div', { class: 'sec' }, h('h3', {}, 'On-screen message'), h('div', { class: 'row' }, inp,
-      h('button', { onclick: run(async () => { await api(`/api/rooms/${r.id}/toast`, { body: { message: inp.value } }); inp.value = ''; }, 'Shown on TV') }, 'Show'))));
+    const inp = h('input', { placeholder: 'e.g. Dinner is ready!', enterkeyhint: 'send' });
+    const btn = h('button', { onclick: run(async () => { await api(`/api/rooms/${r.id}/toast`, { body: { message: inp.value } }); inp.value = ''; }, 'Shown on TV') }, 'Show');
+    onEnter(inp, btn);
+    el.append(h('div', { class: 'sec' }, h('h3', {}, 'On-screen message'), h('div', { class: 'row' }, inp, btn)));
   }
   if (r.type === 'lg') {
-    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Screen'), h('div', { class: 'chips' },
+    el.append(h('div', { class: 'sec' }, h('h3', {}, 'Screen and power'), h('div', { class: 'chips' },
       h('button', { onclick: run(() => power(r, 'screenOff')) }, 'Screen off (audio keeps playing)'),
-      h('button', { onclick: run(() => power(r, 'screenOn')) }, 'Screen on'))));
+      h('button', { onclick: run(() => power(r, 'screenOn')) }, 'Screen on'),
+      c.reboot ? h('button', { class: 'danger', onclick: () => askReboot(r) }, '↻ Reboot TV') : null)));
   }
 }
 
+// Sends while you drag (at most every 0.2 s, always the final value) and follows
+// volume changes made with the TV's own remote.
+let volumeCtl = null;
 function volumeSlider(r) {
   const v = r.status?.volume ?? 10;
   const lab = h('span', { class: 'small muted' }, `Volume ${v}`);
-  const s = h('input', { type: 'range', min: 0, max: 60, value: v, style: { padding: 0 } });
-  let t;
-  s.addEventListener('input', () => { lab.textContent = `Volume ${s.value}`; clearTimeout(t);
-    t = setTimeout(run(() => api(`/api/rooms/${r.id}/volume`, { body: { value: Number(s.value) } })), 150); });
+  const s = h('input', { type: 'range', min: 0, max: 60, value: v, style: { padding: 0 }, 'aria-label': 'Volume' });
+  let lastSent = 0, t = null, touchedAt = 0;
+  const push = () => { lastSent = Date.now(); run(() => api(`/api/rooms/${r.id}/volume`, { body: { value: Number(s.value) } }))(); };
+  s.addEventListener('input', () => {
+    touchedAt = Date.now(); lab.textContent = `Volume ${s.value}`; clearTimeout(t);
+    const wait = 200 - (Date.now() - lastSent);
+    if (wait <= 0) push(); else t = setTimeout(push, wait);
+  });
+  volumeCtl = { roomId: r.id, set(nv) {
+    if (!s.isConnected || Date.now() - touchedAt < 2500) return;
+    s.value = nv; lab.textContent = `Volume ${nv}`;
+  } };
   return h('div', { style: { width: '100%', maxWidth: '340px' } }, lab, s);
 }
 
+// The app list shows at once from the last visit, then updates from the TV.
 async function tabApps(r, el) {
-  const c = r.capabilities;
-  el.append(h('div', { class: 'row', style: { marginBottom: '12px' } },
-    h('button', { class: 'primary', onclick: run(() => api(`/api/rooms/${r.id}/gamenight`, { body: {} }), 'Opening Game Night') }, '🎲 Game Night'),
-    c.apps ? h('span', { class: 'small muted grow' }, 'Tap to open · ★ to pin to the card and the TV home page') : null));
-  if (!c.apps) {
+  if (!r.capabilities.apps) {
     el.append(h('div', { class: 'note warn' }, 'This 2015 Samsung does not share its app list or accept app launches over the network. Use the Remote tab (Home key) to move around, or see Customize for the root option.'));
     return;
   }
-  const grid = h('div', { class: 'apps' }, h('span', { class: 'small muted' }, 'Loading apps…'));
-  el.append(grid);
-  try {
-    const { apps } = await api(`/api/rooms/${r.id}/apps`);
-    S.apps[r.id] = apps;
-    grid.innerHTML = '';
+  el.append(h('div', { class: 'row', style: { marginBottom: '12px' } },
+    h('button', { class: 'primary', onclick: run(() => api(`/api/rooms/${r.id}/gamenight`, { body: {} }), 'Opening Game Night') }, '🎲 Game Night'),
+    h('span', { class: 'small muted grow' }, 'Tap to open · ★ to pin to the TV home page')));
+  const grid = h('div', { class: 'apps' });
+  const url = h('input', { placeholder: 'https://…', inputmode: 'url', enterkeyhint: 'go' });
+  const open = h('button', { onclick: run(() => api(`/api/rooms/${r.id}/url`, { body: { url: url.value.trim() } }), 'Opening') }, 'Open');
+  onEnter(url, open);
+  el.append(grid, h('div', { class: 'sec' }, h('h3', {}, 'Open a web page on this TV'), h('div', { class: 'row' }, url, open)));
+
+  const draw = (apps) => {
     const fav = new Set(r.favorites || []);
-    const sorted = [...apps].sort((a, b) => (fav.has(b.id) - fav.has(a.id)) || (a.system - b.system) || a.title.localeCompare(b.title));
-    for (const a of sorted) {
+    const name = (a) => String(a.title || a.id);
+    const sorted = [...apps].sort((a, b) => (fav.has(b.id) - fav.has(a.id)) || (a.system - b.system) || name(a).localeCompare(name(b)));
+    grid.replaceChildren(...sorted.map((a) => {
       const icon = iconUrl(r, a);
-      const star = h('span', { class: 'star' + (fav.has(a.id) ? ' on' : ''), onclick: run(async (e) => {
+      const star = h('span', { class: 'star' + (fav.has(a.id) ? ' on' : ''), role: 'button', 'aria-label': `Pin ${name(a)}`, onclick: run(async (e) => {
         e.stopPropagation();
         const f = new Set(r.favorites || []); f.has(a.id) ? f.delete(a.id) : f.add(a.id);
         const upd = await api(`/api/rooms/${r.id}`, { method: 'PATCH', body: { favorites: [...f] } });
         Object.assign(r, upd); star.classList.toggle('on', f.has(a.id));
       }) }, '★');
-      grid.append(h('div', { class: 'app' + (r.status?.appId === a.id ? ' current' : ''),
-        onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id: a.id } }), `Opening ${a.title}`) },
+      return h('div', { class: 'app' + (r.status?.appId === a.id ? ' current' : ''),
+        onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id: a.id } }), `Opening ${name(a)}`) },
         star,
-        h('div', { class: 'ic', style: icon ? { backgroundImage: `url(${icon})`, backgroundColor: a.bg || '#222' } : { background: tileColor(a.title) } }, icon ? '' : a.title.slice(0, 1)),
-        h('div', { class: 't' }, a.title)));
-    }
-  } catch (e) { grid.innerHTML = ''; grid.append(h('div', { class: 'note warn' }, e.message)); }
-
-  const url = h('input', { placeholder: 'https://…' });
-  el.append(h('div', { class: 'sec' }, h('h3', {}, 'Open a web page on this TV'), h('div', { class: 'row' }, url,
-    h('button', { onclick: run(() => api(`/api/rooms/${r.id}/url`, { body: { url: url.value } }), 'Opening') }, 'Open'))));
+        h('div', { class: 'ic', style: icon ? { backgroundImage: `url(${icon})`, backgroundColor: a.bg || '#222' } : { background: tileColor(name(a)) } }, icon ? '' : name(a).slice(0, 1)),
+        h('div', { class: 't' }, name(a)));
+    }));
+  };
+  const cached = S.apps[r.id];
+  if (cached) draw(cached); else grid.append(h('span', { class: 'small muted' }, 'Loading apps…'));
+  try {
+    const { apps } = await api(`/api/rooms/${r.id}/apps`);
+    S.apps[r.id] = apps;
+    if (!cached || JSON.stringify(apps) !== JSON.stringify(cached)) draw(apps);
+  } catch (e) {
+    if (cached) grid.before(h('div', { class: 'small muted', style: { marginBottom: '8px' } }, `TV not answering (${e.message}). Showing the apps from last time.`));
+    else grid.replaceChildren(h('div', { class: 'note warn' }, e.message));
+  }
 }
 
 // ---------- Customize ----------
@@ -351,10 +490,10 @@ function tvHomeSection(r) {
     if (!fav.length) list.append(h('div', { class: 'small muted' }, 'No pinned apps yet. Star apps in the Apps tab; the TV home page then shows them in this order.'));
     fav.forEach((id, i) => list.append(h('div', { class: 'item' },
       h('div', { class: 'ph', style: { background: tileColor(id) } }),
-      h('div', { class: 't' }, h('b', {}, S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id)), h('span', {}, id)),
-      h('button', { disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
-      h('button', { disabled: i === fav.length - 1, onclick: () => move(i, 1) }, '↓'),
-      h('button', { class: 'danger', onclick: () => { fav.splice(i, 1); persist(); } }, '✕'))));
+      h('div', { class: 't' }, h('b', {}, appTitle(r, id)), h('span', {}, id)),
+      h('button', { disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
+      h('button', { disabled: i === fav.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓'),
+      h('button', { class: 'danger', onclick: () => { fav.splice(i, 1); persist(); }, 'aria-label': 'Unpin' }, '✕'))));
   };
   const persist = run(async () => { const u = await api(`/api/rooms/${r.id}`, { method: 'PATCH', body: { favorites: fav } }); Object.assign(r, u); draw(); });
   const move = (i, d) => { [fav[i], fav[i + d]] = [fav[i + d], fav[i]]; persist(); };
@@ -422,8 +561,10 @@ async function customLG(r, el) {
           h('button', { class: 'danger', onclick: () => { if (confirm(`Remove "${e[k.title] || e[k.id]}" from CX Home? A backup is kept.`)) { entries.splice(i, 1); saveEntries(); } } }, '✕')));
       });
     };
-    const saveEntries = run(async () => { const res = await api(`/api/rooms/${r.id}/cxhome/entries`, { method: 'PUT', body: { entries } }); draw(); return res; },
-      (res) => `Saved (backup ${res.backup}). Reopen CX Home to see it.`);
+    const saveEntries = run(async () => {
+      try { const res = await api(`/api/rooms/${r.id}/cxhome/entries`, { method: 'PUT', body: { entries } }); draw(); return res; }
+      catch (e) { tabRefresh(r); throw e; } // show what the TV really has
+    }, (res) => `Saved (backup ${res.backup}). Reopen CX Home to see it.`);
     draw();
     box.append(list);
 
@@ -452,7 +593,7 @@ async function customLG(r, el) {
       h('button', { disabled: !cx.backups.length, onclick: run(async () => {
         if (!confirm(`Restore apps.js from ${bsel.value}?`)) return;
         await api(`/api/rooms/${r.id}/cxhome/restore`, { body: { name: bsel.value } }); tabRefresh(r);
-      }, 'Restored. Reopen CX Home to see it.') }, 'Restore'))));
+      }, 'Restored (the tiles before it were backed up). Reopen CX Home to see it.') }, 'Restore'))));
 
   // raw editor
   const ta = h('textarea', { spellcheck: 'false' }); ta.value = cx.raw;
@@ -464,7 +605,6 @@ async function customLG(r, el) {
   box.append(det);
   el.append(tvHomeSection(r));
 }
-function tabRefresh(r) { if (S.view === r.id) render(); }
 
 // ---------- Settings ----------
 function tabSettings(r, el) {
@@ -524,12 +664,17 @@ function legacyPair(r) {
 
 // ---------- global ----------
 function askText(title, fn, value = '') {
-  const inp = h('input', { value });
-  const bg = sheet(title, inp, h('button', { class: 'primary', style: { marginTop: '12px', width: '100%' }, onclick: run(async () => { const said = await fn(inp.value); bg.remove(); return said; }, (said) => typeof said === 'string' ? said : 'Done') }, 'OK'));
+  const inp = h('input', { value, enterkeyhint: 'done' });
+  const ok = h('button', { class: 'primary', style: { marginTop: '12px', width: '100%' }, onclick: run(async () => { await fn(inp.value); bg.close(); }) }, 'OK');
+  onEnter(inp, ok);
+  const bg = sheet(title, inp, ok);
   setTimeout(() => inp.focus(), 50);
 }
 
+let searching = false;
 async function findTvs() {
+  if (searching) { toast('Still searching…'); return; }
+  searching = true;
   toast('Searching the network (about 10 s)…');
   try {
     const r = await api('/api/discover', { body: {} });
@@ -540,6 +685,7 @@ async function findTvs() {
       : h('p', { class: 'muted' }, 'No TVs answered. Make sure they are on and that the dashboard container uses host networking.'),
       h('p', { class: 'small muted' }, 'TVs are matched to rooms by model. Unmatched ones can be set by IP in a room\'s Settings tab.'));
   } catch (e) { toast(e.message, true); }
+  finally { searching = false; }
 }
 
 function openSettings() {

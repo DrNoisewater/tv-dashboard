@@ -8,8 +8,14 @@ import { parseCatalog, serializeCatalog } from '../server/cxhome.js';
 const stop = startMocks();
 const dataDir = fs.mkdtempSync('/tmp/tvdash-data-');
 fs.writeFileSync(`${dataDir}/config.json`, JSON.stringify({ rooms: [
-  { id: 'living', host: '127.0.0.2' }, { id: 'bedroom', host: '127.0.0.3' }, { id: 'spare', host: '' }] }));
-const srv = spawn('node', ['server/index.js'], { env: { ...process.env, DATA_DIR: dataDir, PORT: '18890' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  { id: 'living', host: '127.0.0.2', ssh: { telnetPort: 2323 } }, { id: 'bedroom', host: '127.0.0.3' }, { id: 'spare', host: '' }] }));
+// Stand-in for the ssh client: logs the command it was given; refuses while the "down" file exists.
+fs.mkdirSync(`${dataDir}/bin`);
+fs.writeFileSync(`${dataDir}/bin/ssh`, `#!/bin/sh
+[ -e "${dataDir}/ssh-down" ] && { echo "connect to host: Connection refused" >&2; exit 255; }
+for a; do :; done; printf '%s\\n' "$a" >> "${dataDir}/ssh.log"; echo TVDASH_OK
+`, { mode: 0o755 });
+const srv = spawn('node', ['server/index.js'], { env: { ...process.env, PATH: `${dataDir}/bin:${process.env.PATH}`, DATA_DIR: dataDir, PORT: '18890' }, stdio: ['ignore', 'pipe', 'inherit'] });
 let out = ''; srv.stdout.on('data', (d) => { out += d; });
 const B = 'http://127.0.0.1:18890';
 const call = async (p, body, method) => {
@@ -63,6 +69,37 @@ try {
   r = await call(`/api/rooms/living/img?u=${encodeURIComponent('http://127.0.0.2:3000/capture.jpg')}`); assert.equal(r.status, 200);
   r = await call(`/api/rooms/living/img?u=${encodeURIComponent('http://example.com/x.png')}`); assert.equal(r.status, 400);
   ok('LG inputs, live preview, toast, icon proxy (only from the TV)');
+
+  // Pinning apps must not drop the TV connection (the next key press would have to reconnect)
+  const registers = () => events.filter((e) => e[0] === 'lg-register').length;
+  const before = registers();
+  r = await call('/api/rooms/living', { favorites: ['org.jellyfin.webos'] }, 'PATCH'); assert.equal(r.status, 200);
+  await call('/api/rooms/living/key', { key: 'down' });
+  assert.equal(registers(), before);
+  ok('Pinning an app keeps the LG connection open');
+
+  // Reboot: over SSH, shown as rebooting until the TV has gone away and come back
+  r = await call('/api/rooms/living/reboot', {});
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.via, 'SSH');
+  assert.match(fs.readFileSync(`${dataDir}/ssh.log`, 'utf8'), /tvpower\/power\/reboot/);
+  r = await call('/api/rooms/living/reboot', {}); assert.equal(r.status, 409);
+  r = await call('/api/rooms/living/refresh', {}); assert.equal(r.body.rebooting, true); assert.equal(r.body.online, true);
+  await stop.lgDown();
+  r = await call('/api/rooms/living/refresh', {}); assert.equal(r.body.rebooting, true); assert.equal(r.body.online, false);
+  await stop.lgUp();
+  r = await call('/api/rooms/living/refresh', {}); assert.equal(r.body.rebooting, undefined); assert.equal(r.body.online, true);
+  ok('LG reboot over SSH; status follows it down and back up');
+  // Failsafe Mode: SSH is off, only telnet answers
+  fs.writeFileSync(`${dataDir}/ssh-down`, '');
+  r = await call('/api/rooms/living/reboot', {});
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.via, 'telnet');
+  assert.ok(events.some((e) => e[0] === 'lg-telnet' && /tvpower\/power\/reboot/.test(e[1]) && e[1].endsWith('\n')));
+  await stop.lgDown(); await call('/api/rooms/living/refresh', {}); await stop.lgUp(); await call('/api/rooms/living/refresh', {});
+  await stop.telnetDown();
+  r = await call('/api/rooms/living/reboot', {}); assert.equal(r.status, 500); assert.match(r.body.error, /Could not reboot over SSH: .*refused/);
+  r = await call('/api/rooms/living/refresh', {}); assert.equal(r.body.rebooting, undefined);
+  r = await call('/api/rooms/bedroom/reboot', {}); assert.equal(r.status, 400);
+  ok('LG reboot falls back to telnet (Failsafe Mode); clear error when neither works; LG only');
 
   // Samsung Q60T
   r = await call('/api/rooms/bedroom/pair', {}); assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -120,6 +157,12 @@ try {
   ok('All off: LG turnOff, Samsung long-press power, offline TV skipped');
 
   r = await fetch(B + '/'); assert.match(await r.text(), /TV Dashboard/);
+  const etag = r.headers.get('etag'); assert.ok(etag);
+  r = await fetch(B + '/app.js', { headers: { 'If-None-Match': 'x' } }); assert.equal(r.status, 200);
+  r = await fetch(B + '/', { headers: { 'If-None-Match': etag } }); assert.equal(r.status, 304);
+  r = await fetch(B + '/../package.json'); assert.equal(r.status, 404);
+  r = await fetch(B + '/healthz'); assert.equal(r.status, 200); assert.equal(await r.text(), 'ok');
+  ok('Static files: cached until changed, nothing outside public/; health check');
   console.log('\nAll tests passed');
 } catch (e) {
   console.error('\nFAILED:', e); process.exitCode = 1;

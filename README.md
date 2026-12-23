@@ -4,11 +4,11 @@ One app to control and customize every TV in the house, from your phone.
 
 | Room | TV | How it's controlled | What you get |
 | --- | --- | --- | --- |
-| **Living Room** | LG OLED65CXPUA (webOS 5, rooted) | LG network API + root SSH | Remote, volume slider, apps, inputs, keyboard, on-screen messages, **live preview**, screen off/on, **CX Home tile editor** |
+| **Living Room** | LG OLED65CXPUA (webOS 5, rooted) | LG network API + root SSH | Remote, volume slider, apps, inputs, keyboard, on-screen messages, **live preview**, screen off/on, **reboot**, **CX Home tile editor** |
 | **Bedroom** | Samsung QN65Q60TAF (2020, Tizen 5.5) | Samsung network API (one-time "Allow") | Remote, apps, inputs, keyboard, now playing, open URLs, Game Night, **TV Home launcher app** |
 | **Spare Room** | Samsung UN55JU6500 (2015, Tizen 2.3) | Encrypted remote (one-time PIN) | Remote keys, volume, inputs, power off (no root: firmware 1580) |
 
-Under **Other TVs**, the main TV's page also has **All off** and **Message**, which goes to every TV that can show one (LG only: Samsung has no on-screen messages).
+The app opens straight on the Living Room remote, with power, HDMI 1 and volume right under the live preview. The other TVs sit in a strip at the bottom, next to **Find TVs**, **Message** (shown on every TV that can: LG only, Samsung has no on-screen messages) and **All off**. Hold the volume, channel or arrow keys to repeat them, like on a real remote. When a new version is deployed, an open app reloads itself the next time it is idle.
 
 Limits set by the TVs themselves: Samsung doesn't allow screen capture over the network, so live preview is LG-only. On every TV, copy-protected video (Netflix, Disney+) shows black in captures. The Samsung Home button can't be taken over without root.
 
@@ -40,7 +40,7 @@ The stack uses `network_mode: host` because finding TVs (SSDP) and Wake-on-LAN d
 - Without Portainer: `docker compose pull && docker compose up -d` in a checkout of this repo.
 
 ### Give it the LG root key (Living Room)
-CX Home editing and the SSH preview fallback use root SSH on the TV:
+CX Home editing, Reboot and the SSH preview fallback use root SSH on the TV:
 
 ```sh
 sudo mkdir -p /opt/tv-dashboard/data/ssh
@@ -61,6 +61,8 @@ Tokens are saved in `config.json` in the data folder and are never sent to the b
 
 **IP addresses.** The Samsungs are on Wi-Fi without static IPs, so the dashboard finds them by model number and updates their IPs when DHCP changes them. Use **Find TVs** to search now. A DHCP reservation on the R7000 for each TV is still the most reliable option.
 
+**Reboot (Living Room).** Remote tab → *Screen and power* → **Reboot TV**. It uses the root SSH key set up in section 1; in Homebrew Channel's Failsafe Mode, where SSH is off, it uses Homebrew's emergency telnet shell instead.
+
 **Power on.** MAC addresses fill in automatically. Wake-on-LAN also needs a setting on each TV:
 - LG: General → Devices → TV Management → **Turn on via Wi-Fi** (or "Mobile TV On").
 - Q60T: General → Network → Expert Settings → **Power On with Mobile**.
@@ -80,7 +82,7 @@ Living Room → **Customize** shows the tiles in CX Home's installed `apps.js` o
 - **Rename** or **remove** tiles, or **restore** any backup.
 - Edit **apps.js directly** in the advanced editor. It is checked before saving.
 
-Every save first writes `apps.js.before-dashboard-<time>` on the TV. The tile order you arranged on the TV lives inside CX Home and is not touched; new tiles appear last. Tap **Reopen CX Home on TV** to see the changes.
+Every save, and every restore, first writes `apps.js.before-dashboard-<time>` on the TV. The tile order you arranged on the TV lives inside CX Home and is not touched; new tiles appear last. Tap **Reopen CX Home on TV** to see the changes.
 
 From the earlier handoff: if the Game Night tile already exists, it appears in this list. If it doesn't, **Add an installed app → Game Night** adds it.
 
