@@ -4,7 +4,7 @@ services:
   tv-dashboard:
     # The release workflow updates this tag after each new image is published,
     # so Portainer's git polling pulls and redeploys the new version.
-    image: ghcr.io/drnoisewater/tv-dashboard:1.0.8
+    image: ghcr.io/drnoisewater/tv-dashboard:1.0.9
     container_name: tv-dashboard
     # a tiny init process: stops cleanly on redeploy and tidies up finished ssh helpers
     init: true
