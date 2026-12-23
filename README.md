@@ -8,7 +8,7 @@ One app to control and customize every TV in the house, from your phone.
 | **Bedroom** | Samsung QN65Q60TAF (2020, Tizen 5.5) | Samsung network API (one-time "Allow") | Remote, apps, inputs, keyboard, now playing, open URLs, Game Night, **TV Home launcher app** |
 | **Spare Room** | Samsung UN55JU6500 (2015, Tizen 2.3) | Encrypted remote (one-time PIN) | Remote keys, volume, inputs, power off (no root: firmware 1580) |
 
-The app opens straight on the Living Room remote, with power, HDMI 1 and volume right under the live preview. The other TVs sit in a strip at the bottom, next to **All off** and **Find TVs**. Hold the volume, channel or arrow keys to repeat them, like on a real remote. When a new version is deployed, an open app reloads itself the next time it is idle.
+The app opens straight on the Living Room remote, with power, HDMI 1 and volume right under the live preview. The other TVs sit in a strip at the bottom, next to **Find TVs**, **Message** (shown on every TV that can: LG only, Samsung has no on-screen messages) and **All off**. Hold the volume, channel or arrow keys to repeat them, like on a real remote. When a new version is deployed, an open app reloads itself the next time it is idle.
 
 Limits set by the TVs themselves: Samsung doesn't allow screen capture over the network, so live preview is LG-only. On every TV, copy-protected video (Netflix, Disney+) shows black in captures. The Samsung Home button can't be taken over without root.
 

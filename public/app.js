@@ -245,14 +245,28 @@ function otherTvs(home) {
   if (!others.length) return null;
   return h('div', { class: 'sec othertvs' },
     h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other TVs'),
-      h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs'),
-      h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
+      h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs')),
+    h('div', { class: 'row' },
+      h('button', { class: 'grow', onclick: () => askText('Message to every TV', messageAll) }, '💬 Message'),
+      h('button', { class: 'grow danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
     h('div', { class: 'otherlist' }, others.map((x) => {
       const [ocls, otext] = stateText(x);
       return h('button', { class: 'card otheritem', 'data-other': x.id, onclick: () => go(x.id) },
         h('div', { class: 'grow' }, h('b', {}, x.name), h('div', { class: 'small muted' }, x.model)),
         h('span', { class: 'now' }, h('span', { class: 'dot ' + ocls }), h('span', { class: 'small muted', 'data-othertext': '1' }, otext)));
     })));
+}
+
+// Only some TVs can show a message, so say where it appeared. An error keeps the text box open.
+async function messageAll(text) {
+  const message = text.trim();
+  if (!message) throw new Error('Type a message first');
+  const { results } = await api('/api/all', { body: { action: 'toast', message } });
+  const name = (x) => room(x.id)?.name || x.id;
+  const shown = results.filter((x) => x.ok).map(name).join(', ');
+  const failed = results.filter((x) => x.error).map((x) => `${name(x)}: ${x.error}`);
+  if (!shown) throw new Error(`Not shown. ${[...failed, ...results.filter((x) => x.skipped).map((x) => `${name(x)} ${x.skipped}`)].join(' · ')}`);
+  toast([`Shown on ${shown}`, ...failed].join(' · '), failed.length > 0);
 }
 
 // ---------- live preview ----------

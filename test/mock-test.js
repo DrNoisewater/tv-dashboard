@@ -145,6 +145,11 @@ try {
   assert.ok(!JSON.stringify(r.body).includes('12345678') && !JSON.stringify(r.body).includes('mock-lg-key'));
   ok('Spare Room = JU6500 legacy; secrets never sent to the browser');
 
+  r = await call('/api/all', { action: 'toast', message: 'Pizza is here' });
+  assert.deepEqual(r.body.results, [{ id: 'living', ok: true }, { id: 'bedroom', skipped: "can't show messages" }, { id: 'spare', skipped: "can't show messages" }]);
+  assert.ok(events.some((e) => e[1] === 'ssap://system.notifications/createToast' && e[2].message === 'Pizza is here'));
+  ok('Message to every TV: LG shows it, Samsungs are skipped without an error');
+
   r = await call('/api/all', { action: 'off' });
   assert.ok(events.some((e) => e[1] === 'ssap://system/turnOff'));
   assert.ok(events.some((e) => e[2]?.DataOfCmd === 'KEY_POWER' && e[2].Cmd === 'Press'));
