@@ -13,5 +13,5 @@ LABEL org.opencontainers.image.source="https://github.com/DrNoisewater/tv-dashbo
 ENV DATA_DIR=/data PORT=8890 NODE_ENV=production APP_VERSION=${APP_VERSION}
 VOLUME /data
 EXPOSE 8890
-HEALTHCHECK --interval=60s --timeout=5s CMD wget -qO- http://127.0.0.1:${PORT}/api/log >/dev/null || exit 1
+HEALTHCHECK --interval=60s --timeout=5s CMD wget -qO- http://127.0.0.1:${PORT}/healthz >/dev/null || exit 1
 CMD ["node", "server/index.js"]

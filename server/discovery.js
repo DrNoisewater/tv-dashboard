@@ -1,8 +1,7 @@
 // Finds TVs on the LAN: SSDP multicast plus a quick /24 port sweep, then
 // identifies each one by model so dynamic (DHCP) IPs keep working.
 import dgram from 'node:dgram';
-import os from 'node:os';
-import { httpRequest, tcpProbe } from './util.js';
+import { httpRequest, tcpProbe, lanInterfaces } from './util.js';
 
 function ssdpSearch(ms = 3000) {
   return new Promise((resolve) => {
@@ -31,14 +30,11 @@ function ssdpSearch(ms = 3000) {
   });
 }
 
+// The /24 of each real LAN interface (Docker bridges and VPNs skipped), plus those of known TV IPs.
 function localSubnets(extraHosts = []) {
   const nets = new Set();
-  for (const list of Object.values(os.networkInterfaces())) {
-    for (const a of list || []) {
-      if (a.family === 'IPv4' && !a.internal && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(a.address)) {
-        nets.add(a.address.split('.').slice(0, 3).join('.'));
-      }
-    }
+  for (const a of lanInterfaces()) {
+    if (/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(a.address)) nets.add(a.address.split('.').slice(0, 3).join('.'));
   }
   for (const h of extraHosts) if (/^\d+\.\d+\.\d+\.\d+$/.test(h || '')) nets.add(h.split('.').slice(0, 3).join('.'));
   return [...nets].filter((n) => !n.startsWith('172.17') && !n.startsWith('172.18'));
@@ -60,7 +56,7 @@ async function sweep(prefixes) {
   return hits;
 }
 
-async function identify(ip, ssdp) {
+async function identify(ip, ssdp, knownHosts) {
   // Samsung (2015+): REST info on 8001
   try {
     const r = await httpRequest(`http://${ip}:8001/api/v2/`, { timeout: 2500 });
@@ -83,8 +79,10 @@ async function identify(ip, ssdp) {
       maker ||= /<manufacturer>([^<]+)</i.exec(x)?.[1] || '';
     } catch {}
   }
-  // LG webOS: SSAP port
-  if (await tcpProbe(ip, 3001, 900) || await tcpProbe(ip, 3000, 900)) {
+  // LG webOS: SSAP port, plus some sign that it really is an LG (other servers use 3000/3001 too)
+  const [p3001, p3000] = await Promise.all([tcpProbe(ip, 3001, 900), tcpProbe(ip, 3000, 900)]);
+  const lgSigns = /\blg\b|lge|webos/i.test(`${maker} ${[...(ssdp?.hints || [])].join(' ')}`) || knownHosts.has(ip) || (p3001 && p3000);
+  if ((p3001 || p3000) && lgSigns) {
     return { ip, brand: 'lg', model, name, mac: '', type: 'lg' };
   }
   // Samsung 2015 (Tizen 2.3, e.g. JU6500) has no 8001 API: it is found by SSDP and
@@ -99,7 +97,8 @@ export async function discover(knownHosts = []) {
   const [ssdp, swept] = await Promise.all([ssdpSearch(), sweep(localSubnets(knownHosts))]);
   const ips = new Set([...swept, ...[...ssdp.values()]
     .filter((e) => [...e.hints].some((h) => /samsung|webos|lge|tizen|dial/i.test(h))).map((e) => e.ip)]);
-  const results = (await Promise.all([...ips].map((ip) => identify(ip, ssdp.get(ip))))).filter(Boolean);
+  const known = new Set(knownHosts.filter(Boolean));
+  const results = (await Promise.all([...ips].map((ip) => identify(ip, ssdp.get(ip), known)))).filter(Boolean);
   return results.sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
 }
 

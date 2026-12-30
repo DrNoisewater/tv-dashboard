@@ -10,22 +10,27 @@ const HELPER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..
 
 let helper = null, seq = 0;
 const pending = new Map();
+function failAll(msg) { for (const p of pending.values()) p.reject(new Error(msg)); pending.clear(); }
+function startHelper() {
+  const p = spawn(process.env.PYTHON || 'python3', [HELPER], { stdio: ['pipe', 'pipe', 'inherit'] });
+  let buf = '';
+  p.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      try { const r = JSON.parse(line); const w = pending.get(r.id);
+        if (w) { pending.delete(r.id); r.ok ? w.resolve(r.result) : w.reject(new Error(r.error)); } } catch {}
+    }
+  });
+  // A helper that died must not take the server down with a broken-pipe error.
+  p.stdin.on('error', () => {});
+  p.on('exit', () => { if (helper === p) { helper = null; failAll('helper stopped'); } });
+  p.on('error', (e) => { if (helper === p) { helper = null; failAll(`Could not start the 2015 Samsung helper: ${e.message}`); } });
+  return p;
+}
 function helperCall(msg, timeout = 45000) {
-  if (!helper) {
-    helper = spawn(process.env.PYTHON || 'python3', [HELPER], { stdio: ['pipe', 'pipe', 'inherit'] });
-    let buf = '';
-    helper.stdout.on('data', (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        try { const r = JSON.parse(line); const p = pending.get(r.id);
-          if (p) { pending.delete(r.id); r.ok ? p.resolve(r.result) : p.reject(new Error(r.error)); } } catch {}
-      }
-    });
-    helper.on('exit', () => { helper = null; for (const p of pending.values()) p.reject(new Error('helper stopped')); pending.clear(); });
-    helper.on('error', () => { helper = null; });
-  }
+  helper ||= startHelper();
   const id = ++seq;
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => { pending.delete(id); reject(new Error('TV did not answer')); }, timeout);

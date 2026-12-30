@@ -1,7 +1,7 @@
 // Samsung Tizen 2016+ driver (Bedroom Q60T): websocket remote on 8002 (token
 // granted once via "Allow" prompt on the TV) and REST on 8001.
 import { connectWS } from '../ws.js';
-import { httpRequest, wakeOnLan, tcpProbe } from '../util.js';
+import { httpRequest, wakeOnLan, tcpProbe, sleep } from '../util.js';
 
 const CLIENT_NAME = Buffer.from('TV Dashboard').toString('base64');
 
@@ -23,7 +23,6 @@ export class SamsungDriver {
   constructor(room, save, log) {
     this.room = room; this.save = save; this.log = log;
     this.ws = null; this.connecting = null; this.waiters = [];
-    this.lastApp = null;
   }
 
   get capabilities() {
@@ -41,14 +40,24 @@ export class SamsungDriver {
       const pairing = !token;
       const ws = await connectWS(`wss://${host}:8002/api/v2/channels/samsung.remote.control?name=${CLIENT_NAME}${token}`);
       ws.on('error', () => {});
-      ws.on('close', () => { this.ws = null; });
+      ws.on('close', () => { if (this.ws === ws) this.ws = null; });
       ws.on('message', (m) => this._onMessage(m));
-      await new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error(pairing ? 'Choose "Allow" on the TV, then try again' : 'TV did not accept the connection')), pairing ? 45000 : 8000);
-        this.waiters.push({ event: 'ms.channel.connect', resolve: (d) => { clearTimeout(t); resolve(d); } });
-        this.waiters.push({ event: 'ms.channel.unauthorized', resolve: () => { clearTimeout(t);
-          reject(new Error('The TV denied access. On the TV: Settings → General → External Device Manager → Device Connection Manager → Device List, allow "TV Dashboard"')); } });
-      });
+      // Wait for the TV to accept (or refuse) this connection. Everything is tied to this one
+      // socket, so a timed-out attempt leaves nothing behind that could swallow the next one.
+      try {
+        await new Promise((resolve, reject) => {
+          const finish = (fn, v) => { clearTimeout(t); ws.off('message', onMsg); ws.off('close', onClose); fn(v); };
+          const onMsg = (raw) => {
+            let ev; try { ev = JSON.parse(raw).event; } catch { return; }
+            if (ev === 'ms.channel.connect') finish(resolve);
+            else if (ev === 'ms.channel.unauthorized') finish(reject, new Error('The TV denied access. On the TV: Settings → General → External Device Manager → Device Connection Manager → Device List, allow "TV Dashboard"'));
+          };
+          const onClose = () => finish(reject, new Error(pairing ? 'The TV closed the connection. Choose "Allow" when it asks, then try again' : 'The TV closed the connection'));
+          const t = setTimeout(() => finish(reject, new Error(pairing ? 'Choose "Allow" on the TV, then try again' : 'TV did not accept the connection')), pairing ? 45000 : 8000);
+          ws.on('message', onMsg);
+          ws.on('close', onClose);
+        });
+      } catch (e) { ws.close(); throw e; }
       this.ws = ws;
       return ws;
     })();
@@ -62,22 +71,16 @@ export class SamsungDriver {
       this.save();
       this.log(`${this.room.name}: paired`);
     }
-    const ev = msg.event;
-    const idx = this.waiters.findIndex((w) => w.event === ev);
-    if (idx >= 0) {
-      const w = this.waiters[idx];
-      this.waiters = this.waiters.filter((x) => x !== w && !(ev === 'ms.channel.connect' && x.event === 'ms.channel.unauthorized')
-        && !(ev === 'ms.channel.unauthorized' && x.event === 'ms.channel.connect'));
-      w.resolve(msg.data);
-    }
+    const w = this.waiters.find((x) => x.event === msg.event);
+    if (w) { this.waiters = this.waiters.filter((x) => x !== w); w.resolve(msg.data); }
   }
 
   async _send(obj) { const ws = await this.connect(); ws.send(JSON.stringify(obj)); }
 
   _await(event, ms = 6000) {
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.waiters = this.waiters.filter((w) => w !== entry); reject(new Error('TV did not answer')); }, ms);
       const entry = { event, resolve: (d) => { clearTimeout(t); resolve(d); } };
+      const t = setTimeout(() => { this.waiters = this.waiters.filter((w) => w !== entry); reject(new Error('TV did not answer')); }, ms);
       this.waiters.push(entry);
     });
   }
@@ -124,7 +127,7 @@ export class SamsungDriver {
     if (s.device?.PowerState === 'standby') return { already: true };
     // Q-series need a long press of KEY_POWER to fully power off
     await this.key('KEY_POWER', 'Press');
-    await new Promise((r) => setTimeout(r, 1500));
+    await sleep(1500);
     await this.key('KEY_POWER', 'Release');
     return { ok: true };
   }
@@ -136,8 +139,10 @@ export class SamsungDriver {
   }
 
   async apps() {
+    await this.connect();
+    const answer = this._await('ed.installedApp.get', 8000); // listen before asking
     await this._send({ method: 'ms.channel.emit', params: { event: 'ed.installedApp.get', to: 'host' } });
-    const d = await this._await('ed.installedApp.get', 8000);
+    const d = await answer;
     const list = d?.data || [];
     return list.map((a) => ({ id: a.appId, title: a.name, icon: '', system: a.app_type === 4 }));
   }

@@ -82,6 +82,8 @@ export class WSClient extends EventEmitter {
 
   send(text) { this._send(0x1, text); }
   close() { if (this.open) { try { this._send(0x8, Buffer.alloc(0)); } catch {} this.socket.end(); this._closed(); } }
+  // For a connection that stopped answering (e.g. the TV lost power): drop it without a goodbye.
+  terminate() { this.socket.destroy(); this._closed(); }
 }
 
 export function connectWS(url, { timeout = 6000 } = {}) {
@@ -95,6 +97,8 @@ export function connectWS(url, { timeout = 6000 } = {}) {
     const sock = secure
       ? tls.connect({ host: u.hostname, port, rejectUnauthorized: false })
       : net.connect({ host: u.hostname, port });
+    // Remote key presses are tiny writes: send each one at once instead of batching them.
+    sock.setNoDelay(true);
     const t = setTimeout(() => fail(new Error(`timeout connecting to ${u.host}`)), timeout);
     sock.once(secure ? 'secureConnect' : 'connect', () => {
       sock.write(
