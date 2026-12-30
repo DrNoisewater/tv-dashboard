@@ -329,7 +329,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     }
-    if (!authed(req) && !url.pathname.startsWith('/login') && !openToTv && !/\.(css|svg|png|ico|webmanifest)$/.test(url.pathname)) {
+    if (!authed(req) && !url.pathname.startsWith('/login') && !openToTv && url.pathname !== '/brands.js' && !/\.(css|svg|png|ico|webmanifest)$/.test(url.pathname)) {
       if (url.pathname.startsWith('/api/')) return send(res, 401, { error: 'login required' });
       res.writeHead(302, { Location: '/login.html' }); return res.end();
     }

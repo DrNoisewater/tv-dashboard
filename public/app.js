@@ -67,6 +67,24 @@ function iconUrl(r, a) {
   if (/^https?:/.test(a.icon)) return `/api/rooms/${r.id}/img?u=${encodeURIComponent(a.icon)}`;
   return '';
 }
+// app art: known brand, else the TV's own icon, else a generic glyph, else gradient + letter
+function appArt(r, a, cls) {
+  const title = a.title || shortId(a.id), b = TVBrands.find(title, a.id), icon = iconUrl(r, a);
+  const el = h('div', { class: cls + ' art-tile' });
+  const branded = () => {
+    el.style.background = b.bg; el.innerHTML = b.svg;
+    if (b.badge) el.append(h('span', { class: 'badge' }, b.badge));
+  };
+  const plain = () => {
+    if (b) return branded();
+    el.style.background = tileColor(title); el.textContent = title.slice(0, 1);
+  };
+  if (icon && (!b || b.generic)) {
+    el.style.background = a.bg || '#222';
+    el.append(h('img', { src: icon, alt: '', onerror: plain }));
+  } else plain();
+  return el;
+}
 function stateText(r) {
   const s = r.status;
   if (!s) return ['', 'Checking…'];
@@ -96,7 +114,7 @@ function renderHome() {
       h('button', { onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')),
     h('div', { class: 'wrap' },
       h('div', { class: 'allbar' },
-        h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻  All off'),
+        h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off'), html: TVBrands.power + ' All off' }),
         h('button', { onclick: () => askText('Message to every TV that supports it', (m) => api('/api/all', { body: { action: 'toast', message: m } }).then(summarize)) }, '💬  Message')),
       h('div', { class: 'rooms' }, S.rooms.map(roomCard)),
       h('p', { class: 'small muted', style: { marginTop: '22px' } }, 'Tip: add this page to your home screen for a full-screen app.')));
@@ -114,14 +132,17 @@ function roomCard(r) {
     h('div', { class: 'art' }),
     h('div', { class: 'row' },
       h('div', { class: 'grow' }, h('h2', {}, r.name), h('div', { class: 'model' }, `${r.model}${r.host ? ' · ' + r.host : ''}`)),
-      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power' }, '⏻')),
+      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power', html: TVBrands.power })),
     h('div', { class: 'now' }, h('span', { class: 'dot ' + cls, 'data-dot': '1' }), h('span', { 'data-text': '1' }, text)),
-    fav.length && r.capabilities.apps ? h('div', { class: 'quick' }, fav.map((id) =>
-      h('button', { onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id } }), 'Opening…') }, S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id)))) : null);
+    fav.length && r.capabilities.apps ? h('div', { class: 'quick' }, fav.map((id) => {
+      const a = favApp(r, id);
+      return h('button', { onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id } }), 'Opening…') }, appArt(r, a, 'mini'), a.title);
+    })) : null);
   if (r.capabilities.preview && cls === 'on') loadThumb(r, el.querySelector('.art'));
   return el;
 }
 const shortId = (id) => String(id).split('.').pop();
+const favApp = (r, id) => S.apps[r.id]?.find((a) => a.id === id) || { id, title: r.favoriteNames?.[id] || shortId(id) };
 
 async function loadThumb(r, el) {
   const last = S.preview[r.id];
@@ -177,7 +198,7 @@ function renderRoom(r, isHome) {
         ? h('button', { class: 'ghost', onclick: openSettings, 'aria-label': 'Settings' }, '⚙︎')
         : h('button', { class: 'ghost', onclick: () => go('') }, '‹ ' + primaryRoom().name),
       h('h1', {}, r.name),
-      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), onclick: run(() => power(r)) }, '⏻')),
+      h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), onclick: run(() => power(r)), 'aria-label': 'Power', html: TVBrands.power })),
     wrap);
   const fill = { remote: tabRemote, apps: tabApps, custom: tabCustom, settings: tabSettings }[tab];
   fill(r, body);
@@ -191,7 +212,7 @@ function otherTvs(home) {
   return h('div', { class: 'sec othertvs' },
     h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Other TVs'),
       h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs'),
-      h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
+      h('button', { class: 'danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off'), html: TVBrands.power + ' All off' })),
     h('div', { class: 'otherlist' }, others.map((x) => {
       const [ocls, otext] = stateText(x);
       return h('button', { class: 'card otheritem', 'data-other': x.id, onclick: () => go(x.id) },
@@ -308,7 +329,6 @@ async function tabApps(r, el) {
     const fav = new Set(r.favorites || []);
     const sorted = [...apps].sort((a, b) => (fav.has(b.id) - fav.has(a.id)) || (a.system - b.system) || a.title.localeCompare(b.title));
     for (const a of sorted) {
-      const icon = iconUrl(r, a);
       const star = h('span', { class: 'star' + (fav.has(a.id) ? ' on' : ''), onclick: run(async (e) => {
         e.stopPropagation();
         const f = new Set(r.favorites || []); f.has(a.id) ? f.delete(a.id) : f.add(a.id);
@@ -318,7 +338,7 @@ async function tabApps(r, el) {
       grid.append(h('div', { class: 'app' + (r.status?.appId === a.id ? ' current' : ''),
         onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id: a.id } }), `Opening ${a.title}`) },
         star,
-        h('div', { class: 'ic', style: icon ? { backgroundImage: `url(${icon})`, backgroundColor: a.bg || '#222' } : { background: tileColor(a.title) } }, icon ? '' : a.title.slice(0, 1)),
+        appArt(r, a, 'ic'),
         h('div', { class: 't' }, a.title)));
     }
   } catch (e) { grid.innerHTML = ''; grid.append(h('div', { class: 'note warn' }, e.message)); }
@@ -342,8 +362,8 @@ function tvHomeSection(r) {
     list.innerHTML = '';
     if (!fav.length) list.append(h('div', { class: 'small muted' }, 'No pinned apps yet. Star apps in the Apps tab; the TV home page then shows them in this order.'));
     fav.forEach((id, i) => list.append(h('div', { class: 'item' },
-      h('div', { class: 'ph', style: { background: tileColor(id) } }),
-      h('div', { class: 't' }, h('b', {}, S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id)), h('span', {}, id)),
+      appArt(r, favApp(r, id), 'ph'),
+      h('div', { class: 't' }, h('b', {}, favApp(r, id).title), h('span', {}, id)),
       h('button', { disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
       h('button', { disabled: i === fav.length - 1, onclick: () => move(i, 1) }, '↓'),
       h('button', { class: 'danger', onclick: () => { fav.splice(i, 1); persist(); } }, '✕'))));

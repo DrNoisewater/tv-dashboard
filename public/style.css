@@ -40,8 +40,9 @@ header.top h1 { font-size: 20px; margin: 0; flex: 1; letter-spacing: -.01em; }
 .dot.off { background: #555; }
 .pwr { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; padding: 0; font-size: 20px; }
 .pwr.on { background: #183826; color: var(--ok); }
+.pwric { vertical-align: -.125em; }
 .quick { display: flex; gap: 8px; margin-top: 12px; overflow-x: auto; scrollbar-width: none; }
-.quick button { flex: none; font-size: 13px; padding: 7px 11px; background: rgba(255,255,255,.07); }
+.quick button { flex: none; display: flex; align-items: center; gap: 7px; font-size: 13px; padding: 7px 11px; background: rgba(255,255,255,.07); }
 
 .allbar { display: flex; gap: 10px; margin: 4px 0 18px; overflow-x: auto; }
 .allbar button { flex: none; }
@@ -68,17 +69,26 @@ header.top h1 { font-size: 20px; margin: 0; flex: 1; letter-spacing: -.01em; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chips button { font-size: 13px; padding: 8px 12px; }
 
-.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
-.app { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 10px 8px; text-align: center; position: relative; }
-.app .ic { width: 100%; aspect-ratio: 16/10; border-radius: 10px; background: #222 center/contain no-repeat; display: grid; place-items: center; font-size: 22px; font-weight: 700; color: #fff; }
-.app .t { font-size: 12px; margin-top: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.app .star { position: absolute; top: 4px; right: 4px; background: rgba(0,0,0,.5); padding: 3px 6px; border-radius: 8px; font-size: 13px; }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 12px; }
+.app { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 6px 6px 9px; text-align: center; position: relative; }
+.app .ic { width: 100%; aspect-ratio: 16/10; border-radius: 11px; font-size: 26px; }
+/* tile art (brand logo, TV icon, glyph or letter) */
+.art-tile { position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #fff; flex: none; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.art-tile .logo { position: absolute; left: 18%; top: 20%; width: 64%; height: 60%; }
+.art-tile img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: contain; }
+.art-tile .badge { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); white-space: nowrap; font-size: 8px; line-height: 1; letter-spacing: .06em; padding: 3px 5px; border-radius: 5px; background: #ffd34d; color: #111; }
+.app .logo:has(~ .badge) { top: 12%; height: 56%; }
+.mini { width: 28px; height: 19px; border-radius: 4px; font-size: 11px; }
+.mini .badge { display: none; }
+.app .t { font-size: 12px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app .star { position: absolute; z-index: 1; top: 4px; right: 4px; background: rgba(0,0,0,.5); padding: 3px 6px; border-radius: 8px; font-size: 13px; }
 .app .star.on { color: #ffd34d; }
 .app.current { outline: 2px solid var(--accent); }
 
 .list { display: grid; gap: 8px; }
 .item { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
-.item img, .item .ph { width: 54px; height: 34px; object-fit: contain; border-radius: 6px; background: #222; flex: none; }
+.item > img, .item .ph { width: 54px; height: 34px; object-fit: contain; border-radius: 6px; background: #222; flex: none; }
+.item .ph .badge { display: none; }
 .item .t { flex: 1; min-width: 0; }
 .item .t b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .t span { font-size: 11px; color: var(--muted); }

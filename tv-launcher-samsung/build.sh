@@ -13,7 +13,9 @@ cp "$HERE/config.xml" "$HERE/icon.png" "$TMP/"
 # reuse the dashboard's TV home page, pointed at the server
 sed -e "s#window.TVDASH_BASE || ''#window.TVDASH_BASE || '$SERVER'#" \
     -e "s#new URLSearchParams(location.search).get('room')#'$ROOM'#" \
+    -e 's#src="/brands.js"#src="brands.js"#' \
     "$HERE/../public/tv.html" > "$TMP/index.html"
+cp "$HERE/../public/brands.js" "$TMP/"
 # unique app id per room so several TVs/rooms don't clash
 sed -i "s#NwTvHome01.TVHome#NwTvHome01.TVHome$(echo "$ROOM" | tr -cd 'a-zA-Z0-9')#" "$TMP/config.xml"
 rm -f "$OUT"
