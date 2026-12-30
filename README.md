@@ -70,7 +70,7 @@ Tokens are saved in `config.json` in the data folder and are never sent to the b
 
 ## Hue Sync Box
 
-If a Philips Hue HDMI Sync Box feeds the Living Room TV, the app can turn light sync on and off, pick Video, Game or Music, set brightness and strength, and switch inputs.
+If a Philips Hue HDMI Sync Box feeds the Living Room TV, the app can turn light sync on and off (one tap at the top of the Remote tab; the rest is in the **Lights** drop-down), pick Video, Game or Music, set brightness and strength, and switch inputs.
 
 1. Living Room → Remote tab → **Set up Hue Sync Box** at the bottom (or ⚙︎ Settings).
 2. Tap **Find**, or type the box's address.

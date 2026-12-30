@@ -67,6 +67,10 @@ header.top h1 { font-size: 20px; margin: 0; flex: 1; letter-spacing: -.02em; fon
 .dot.off { background: #555b6b; }
 .pwr { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; padding: 0; font-size: 20px; }
 .pwric { vertical-align: -.125em; }
+.kic { display: grid; place-items: center; }
+.kic svg { width: 20px; height: 20px; }
+.quickbar .kic svg { width: 24px; height: 24px; }
+.othertvs .row h3 { margin: 0; }
 .pwr.on { background: rgba(52,211,153,.16); border-color: rgba(52,211,153,.4); color: var(--ok); box-shadow: var(--hi), 0 0 20px -4px rgba(52,211,153,.6); }
 
 /* room view */
@@ -162,7 +166,7 @@ header.top .fs { font-size: 22px; width: 44px; height: 44px; padding: 0; }
 .quickbar .hdmi { font-size: 16px; }
 
 /* Shortcuts to pinned apps, top of the Remote tab */
-.shortcuts { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 14px; scrollbar-width: none; align-items: flex-start; }
+.shortcuts { display: flex; gap: 8px; overflow-x: auto; margin: -8px -16px 14px; padding: 8px 16px 0; /* room for the glow */ scrollbar-width: none; align-items: flex-start; }
 .shortcuts::-webkit-scrollbar { display: none; }
 .shortcut { flex: none; width: 84px; padding: 0; background: none; border: 0; box-shadow: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 @media (hover: hover) { .shortcut:hover { background: none; } }
@@ -176,8 +180,14 @@ header.top .fs { font-size: 22px; width: 44px; height: 44px; padding: 0; }
 .sleepnow { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 4px; font-size: 14px; }
 
 /* Lights (Hue Sync Box) */
-.lights { display: grid; gap: 12px; }
-.lights h3 { margin: 0 0 -2px; }
+.drop { background: var(--glass); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--hi); }
+.drop summary { display: flex; align-items: center; gap: 10px; padding: 15px 16px; cursor: pointer; list-style: none; -webkit-user-select: none; user-select: none; }
+.drop summary::-webkit-details-marker { display: none; }
+.drop summary h3 { margin: 0; }
+.drop summary .on { color: var(--ok); }
+.drop summary::after { content: ""; flex: none; width: 8px; height: 8px; margin: -4px 3px 0 2px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .18s; }
+.drop[open] summary::after { margin-top: 5px; transform: rotate(-135deg); }
+.lights { display: grid; gap: 12px; padding: 2px 14px 14px; }
 .lights > p { margin: 0; }
 .lights [hidden] { display: none; }
 .lights label { margin: 0 0 6px; }

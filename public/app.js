@@ -122,7 +122,10 @@ function stateText(r) {
   return ['on', s.appName ? `Now: ${s.appName}` : 'On'];
 }
 const shortId = (id) => String(id).split('.').pop();
-const appTitle = (r, id) => S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id);
+function appTitle(r, id) {
+  const name = S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id];
+  return name && name !== id ? name : TVBrands.find('', id)?.name || shortId(id); // TV off since the last update: only the ID is known
+}
 const favApp = (r, id) => S.apps[r.id]?.find((a) => a.id === id) || { id, title: appTitle(r, id) };
 
 // ---------- render ----------
@@ -230,7 +233,7 @@ function tabRefresh(r) { if (currentRoom()?.id === r.id) showTab(r, S.tab[r.id] 
 const HDMI1 = { lg: 'HDMI_1', samsung: 'KEY_HDMI1', 'samsung-legacy': 'KEY_HDMI1' };
 function quickBar(r, cls) {
   const hdmi = HDMI1[r.type];
-  const mute = keyBtn(r, 'mute', '🔇', r.status?.muted ? 'on' : '', 'Mute');
+  const mute = keyBtn(r, 'mute', keyIcon('mute'), r.status?.muted ? 'on' : '', 'Mute');
   mute.dataset.mute = '1';
   return h('div', { class: 'quickbar' },
     h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power', html: TVBrands.power }, h('span', {}, 'Power')),
@@ -353,6 +356,13 @@ function renderTop(r) {
 // ---------- remote ----------
 // Keys that repeat while held down, like on a real remote.
 const REPEATS = new Set(['up', 'down', 'left', 'right', 'volup', 'voldown', 'chup', 'chdown']);
+// Drawn key symbols: as text they turn into mismatched emoji, or go missing, on some phones.
+const KEY_ICONS = {
+  rewind: '<path d="M12 5v14L2.5 12zM21.5 5v14L12 12z"/>', ffwd: '<path d="M12 5v14l9.5-7zM2.5 5v14L12 12z"/>',
+  play: '<path d="M7 4.5v15L19.5 12z"/>', pause: '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>', stop: '<path d="M6 6h12v12H6z"/>',
+  mute: '<path d="M3 9.5v5h4l5 4.5V5L7 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+};
+const keyIcon = (n) => h('i', { class: 'kic', html: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">${KEY_ICONS[n]}</svg>` });
 function keyBtn(r, key, label, cls, aria) {
   const send = () => api(`/api/rooms/${r.id}/key`, { body: { key } });
   const b = h('button', { class: cls || null, 'aria-label': aria, onclick: run(async () => {
@@ -404,8 +414,8 @@ function tabRemote(r, el) {
     dpad,
     h('div', { class: 'keys' }, keyBtn(r, 'chdown', 'Ch −', '', 'Channel down'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chup', 'Ch +', '', 'Channel up')),
     c.setVolume ? volumeSlider(r) : null,
-    h('div', { class: 'keys' }, keyBtn(r, 'rewind', '⏪', '', 'Rewind'), keyBtn(r, 'play', '▶', '', 'Play'), keyBtn(r, 'pause', '⏸', '', 'Pause'),
-      keyBtn(r, 'stop', '⏹', '', 'Stop'), keyBtn(r, 'ffwd', '⏩', '', 'Fast forward'), keyBtn(r, 'exit', 'Exit'))));
+    h('div', { class: 'keys' }, keyBtn(r, 'rewind', keyIcon('rewind'), '', 'Rewind'), keyBtn(r, 'play', keyIcon('play'), '', 'Play'), keyBtn(r, 'pause', keyIcon('pause'), '', 'Pause'),
+      keyBtn(r, 'stop', keyIcon('stop'), '', 'Stop'), keyBtn(r, 'ffwd', keyIcon('ffwd'), '', 'Fast forward'), keyBtn(r, 'exit', 'Exit'))));
 
   if (hueHere(r)) el.append(lightsSection());
   el.append(sleepSection(r));
@@ -543,8 +553,11 @@ function lightsSection() {
   const inputBox = h('div', {}, h('label', {}, 'Picture from'), inputs);
   const auto = h('button', { class: 'switchrow', role: 'switch', onclick: run(() => hueSet({ autoStart: !S.hue.autoStart })) },
     h('span', { class: 'grow' }, 'Start light sync by itself when the PlayStation comes on'), h('span', { class: 'knob' }));
+  const now = h('span', { class: 'small muted' });
   const update = () => {
     const x = S.hue, on = x.sync && x.online !== false;
+    now.textContent = x.online === false ? 'Not answering' : on ? `Sync on · ${x.mode[0].toUpperCase() + x.mode.slice(1)}` : 'Sync off';
+    now.classList.toggle('on', on);
     away.textContent = x.online === false ? (x.error || 'The Sync Box is not answering.') : '';
     away.hidden = x.online !== false;
     power.textContent = `Light sync: ${on ? 'on' : 'off'}`;
@@ -558,9 +571,12 @@ function lightsSection() {
   };
   update();
   lightsCtl = { update };
-  return h('div', { class: 'sec lights' }, h('h3', {}, 'Lights'), away, power,
-    h('div', { class: 'seg' }, modes), h('div', {}, lab, bright),
-    h('div', {}, h('label', {}, 'Strength'), h('div', { class: 'chips' }, levels)), inputBox, auto);
+  // Closed each time the app opens; stays as you left it while the app is open.
+  return h('details', { class: 'sec drop', open: S.lightsOpen, ontoggle: (e) => { S.lightsOpen = e.target.open; } },
+    h('summary', {}, h('h3', { class: 'grow' }, 'Lights'), now),
+    h('div', { class: 'lights' }, away, power,
+      h('div', { class: 'seg' }, modes), h('div', {}, lab, bright),
+      h('div', {}, h('label', {}, 'Strength'), h('div', { class: 'chips' }, levels)), inputBox, auto));
 }
 
 // Pairing and forgetting; used in ⚙︎ Settings and in its own sheet.
