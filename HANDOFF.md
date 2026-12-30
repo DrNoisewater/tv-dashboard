@@ -28,9 +28,17 @@ moves down while full screen by the height the browser bars freed (max 90px), so
 
 - **Reboot TV** (LG, Remote tab): `tvpower/power/reboot` over SSH, as Homebrew Channel does, then a plain `reboot` if the TV is still up 20 s later. Waits up to 30 s for Homebrew's startup flag to clear first, to avoid tripping Failsafe Mode. Falls back to telnet, since Failsafe Mode starts no SSH. Status shows "Rebooting…" until the TV has gone away and come back. Tested against simulated TVs only. Samsungs left out: no confirmed network reboot.
 
+## Logos, shortcuts, sleep timer, light sync (2026-12-30, PR #8)
+- **App logos** live in `public/brands.js` (ES5, shared with the TV home page). Order: brand logo, TV's own icon, simple glyph, letter. The power symbol is an SVG because many devices lack that character.
+- **Shortcuts**: pinned apps sit at the top of the Remote tab, with a Light sync tile first once a Sync Box is paired.
+- **Sleep timer** runs on the server and is saved as `room.sleepAt`, so updates do not lose it. More than 10 min overdue = dropped without touching the TV.
+- **Hue Sync Box** (`server/huesync.js`): local HTTPS API. The box's certificate is remembered at pairing and checked before the token is sent. Auto start (off by default) acts only when the PlayStation or the TV's HDMI input comes on, and not after sync was turned off by hand.
+- The box only sees its own HDMI inputs, so apps built into the LG cannot sync. A streaming stick in the box can.
+
 ## Ideas not done
 - SSH connection reuse (ControlMaster) would make the SSH live preview faster; needs trying on the real LG first.
 - Old `apps.js.before-dashboard-*` backups pile up on the TV; pruning would delete files, so left alone.
 
 ## First things to try on the real TVs
+Hue Sync Box: Find from inside Docker, button pairing, and whether the PlayStation input reads "linked" on the days sync does not start (auto start relies on it). Tested only against a simulated box so far.
 Live preview on the LG (and that it stops when the phone locks), holding volume +/−, Bedroom pairing/reconnect, Find TVs results.

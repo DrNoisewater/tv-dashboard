@@ -16,6 +16,8 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 export const DEFAULT_CONFIG = {
   port: 8890,
   gameNight: { url: '', lgAppId: 'com.gamenight.tv', samsungAppId: '' },
+  // Philips Hue HDMI Sync Box (filled in by pairing). The token stays on the server.
+  hue: { host: '', name: '', token: '', registrationId: '', uniqueId: '', fingerprint: '', room: 'living', autoStart: false },
   rooms: [
     {
       id: 'living', name: 'Living Room', type: 'lg', host: '192.168.1.208', mac: '',

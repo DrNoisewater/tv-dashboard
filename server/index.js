@@ -10,6 +10,7 @@ import { SamsungDriver, KNOWN_APPS } from './drivers/samsung.js';
 import { SamsungLegacyDriver } from './drivers/samsung-legacy.js';
 import { CxHome } from './cxhome.js';
 import { discover, matchRoom } from './discovery.js';
+import { HueSync } from './huesync.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -64,6 +65,8 @@ function trackReboot(room, s) {
   } else s.rebooting = true;
 }
 
+const hue = new HueSync(cfg, { save, log, onChange: (s) => broadcast('hue', s), phones: () => clients.size });
+
 const statusCache = {};
 async function refresh(room) {
   let s;
@@ -75,6 +78,7 @@ async function refresh(room) {
     s = { online: false, power: 'unknown', error: e.message };
   }
   trackReboot(room, s);
+  if (room.id === cfg.hue.room) hue.tvStatus(s);
   const prev = statusCache[room.id];
   const { updated, ...prevBody } = prev || {};
   s.updated = Date.now();
@@ -138,12 +142,56 @@ function autoDiscover(force = false) {
 }
 setInterval(() => autoDiscover().catch(() => {}), 60_000);
 
+// ---------- sleep timer ----------
+// Kept in the config (room.sleepAt), so it survives container updates.
+const sleepWarned = {};
+function setSleep(room, at) {
+  if (at) room.sleepAt = at; else delete room.sleepAt;
+  delete sleepWarned[room.id];
+  save();
+  broadcast('sleep', { id: room.id, sleepAt: at || 0 });
+}
+const cancelSleep = (room) => { if (room.sleepAt) { setSleep(room, 0); log(`${room.name}: sleep timer cancelled`); } };
+async function runSleepTimer(room) {
+  const at = room.sleepAt, left = at - Date.now();
+  try {
+    if (left < -10 * 60_000) { setSleep(room, 0); log(`${room.name}: sleep timer was missed while the server was off; the TV was left alone`); return; }
+    if (left > 0) {
+      if (left <= 60_000 && !sleepWarned[room.id]) {
+        sleepWarned[room.id] = true;
+        const d = driverFor(room);
+        if (d.capabilities.toast && statusCache[room.id]?.online) await d.toast('Turning off in 1 minute').catch((e) => log(`${room.name}: ${e.message}`));
+      }
+      return;
+    }
+    const s = await refresh(room);
+    if (room.sleepAt !== at) return; // changed while we were asking
+    // Never send power to a TV that is already off: on Samsung the key would turn it on.
+    const on = s.online && !['standby', 'off'].includes(s.power);
+    if (on) await driverFor(room).powerOff();
+    if (room.sleepAt === at) setSleep(room, 0);
+    log(`${room.name}: sleep timer finished${on ? ', TV turned off' : '; the TV was already off'}`);
+    setTimeout(() => refresh(room), 3000);
+  } catch (e) {
+    log(`${room.name}: sleep timer could not turn the TV off: ${e.message}`);
+    if (room.sleepAt === at) setSleep(room, 0);
+  }
+}
+let sleepBusy = false;
+async function sleepTick() {
+  if (sleepBusy) return;
+  sleepBusy = true;
+  try { await Promise.all(cfg.rooms.filter((r) => r.sleepAt).map(runSleepTimer)); }
+  finally { sleepBusy = false; }
+}
+
 // ---------- sanitizing ----------
 function publicRoom(r) {
   const d = driverFor(r);
   return {
     id: r.id, name: r.name, type: r.type, host: r.host, mac: r.mac, model: r.model, notes: r.notes,
     favorites: r.favorites || [], favoriteNames: Object.fromEntries((r.favorites || []).map((id) => [id, appName(r, id)])), hidden: r.hidden || [], capabilities: d.capabilities,
+    sleepAt: r.sleepAt || 0,
     paired: r.type === 'lg' ? !!r.lg?.clientKey : !!r.samsung?.token,
     ssh: r.ssh ? { user: r.ssh.user, port: r.ssh.port, keyFile: r.ssh.keyFile, hasPassword: !!r.ssh.password } : undefined,
     cxHome: r.cxHome, status: statusCache[r.id] || null
@@ -214,13 +262,14 @@ async function route(req, res, url) {
   const m = /^\/api\/rooms\/([\w-]+)(?:\/(.+))?$/.exec(p);
 
   if (p === '/api/state' && req.method === 'GET') {
-    return send(res, 200, { rooms: cfg.rooms.map(publicRoom), gameNight: cfg.gameNight, log: logLines.slice(-50), version: VERSION });
+    return send(res, 200, { rooms: cfg.rooms.map(publicRoom), gameNight: cfg.gameNight, log: logLines.slice(-50), version: VERSION, hue: hue.publicState() });
   }
   if (p === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
-    res.write(`retry: 3000\nevent: hello\ndata: ${JSON.stringify({ version: VERSION, status: statusCache })}\n\n`);
+    res.write(`retry: 3000\nevent: hello\ndata: ${JSON.stringify({ version: VERSION, status: statusCache, sleep: Object.fromEntries(cfg.rooms.map((r) => [r.id, r.sleepAt || 0])), hue: hue.publicState() })}\n\n`);
     clients.add(res);
     if (Date.now() - lastPoll > 4000) wakePoll();
+    hue.wake();
     const ka = setInterval(() => res.write(': ka\n\n'), 20000);
     req.on('close', () => { clients.delete(res); clearInterval(ka); });
     return;
@@ -238,11 +287,17 @@ async function route(req, res, url) {
     if (b.gameNight) cfg.gameNight = { ...cfg.gameNight, ...b.gameNight };
     save(); return send(res, 200, { gameNight: cfg.gameNight });
   }
+  if (p === '/api/hue' && req.method === 'GET') return send(res, 200, hue.publicState());
+  if (p === '/api/hue/find' && req.method === 'POST') return send(res, 200, { found: await hue.find() });
+  if (p === '/api/hue/pair' && req.method === 'POST') return send(res, 200, hue.pair((await readBody(req)).host));
+  if (p === '/api/hue/set' && req.method === 'POST') return send(res, 200, await hue.set(await readBody(req)));
+  if (p === '/api/hue/forget' && req.method === 'POST') return send(res, 200, await hue.forget());
   if (p === '/api/all' && req.method === 'POST') {
     const b = await readBody(req);
     const results = await Promise.all(cfg.rooms.map(async (room) => {
       try {
         const d = driverFor(room);
+        if (b.action === 'off') cancelSleep(room);
         if (b.action === 'off') { if (!statusCache[room.id]?.online) return { id: room.id, skipped: 'already off' }; await d.powerOff(); }
         else if (b.action === 'on') await d.powerOn();
         else if (b.action === 'toast') {
@@ -297,10 +352,17 @@ async function route(req, res, url) {
       if (a === 'screenOff') r = await d.screenOff();
       else if (a === 'screenOn' || (a === 'toggle' && st.online && st.power === 'screen-off')) r = await d.screenOn();
       else if (a === 'on' || (a === 'toggle' && !(st.online && st.power === 'on'))) r = await d.powerOn();
-      else r = await d.powerOff();
+      else { r = await d.powerOff(); cancelSleep(room); }
       log(`${room.name}: power ${a}`);
       setTimeout(() => refresh(room), 3000); setTimeout(() => refresh(room), 12000);
       return send(res, 200, r || { ok: true });
+    }
+    case 'POST sleep': {
+      const n = body.minutes;
+      if (typeof n !== 'number' || !(n >= 0 && n <= 480)) return send(res, 400, { error: 'Pick a time between 0 and 480 minutes' });
+      setSleep(room, n ? Date.now() + Math.round(n * 60_000) : 0);
+      log(`${room.name}: ${n ? `sleep timer set for ${n} min` : 'sleep timer cancelled'}`);
+      return send(res, 200, { sleepAt: room.sleepAt || 0 });
     }
     case 'POST reboot': {
       if (!d.capabilities.reboot) return send(res, 400, { error: 'This TV cannot be rebooted over the network' });
@@ -411,7 +473,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/') return serveStatic(req, res, 'index.html');
     return serveStatic(req, res, url.pathname.slice(1));
   } catch (e) {
-    if (!res.headersSent) send(res, 500, { error: e.message });
+    if (!res.headersSent) send(res, e.status || 500, { error: e.message });
     else res.end();
   }
 });
@@ -420,6 +482,8 @@ server.listen(PORT, () => {
   log(`TV Dashboard v${VERSION} running on port ${PORT}`);
   if (configWarning) log(configWarning);
   pollLoop();
+  hue.start();
+  setInterval(sleepTick, Number(process.env.SLEEP_TICK_MS) || 5000);
   if (cfg.rooms.some((r) => !r.host)) setTimeout(() => autoDiscover(true).catch((e) => log(`Search failed: ${e.message}`)), 2000);
 });
 

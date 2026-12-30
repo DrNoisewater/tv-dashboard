@@ -160,3 +160,36 @@ code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px;
 .quickbar [data-mute].on { background: rgba(251,191,36,.16); border-color: rgba(251,191,36,.4); color: var(--warn); }
 header.top .fs { font-size: 22px; width: 44px; height: 44px; padding: 0; }
 .quickbar .hdmi { font-size: 16px; }
+
+/* Shortcuts to pinned apps, top of the Remote tab */
+.shortcuts { display: flex; gap: 8px; overflow-x: auto; margin: 0 0 14px; scrollbar-width: none; align-items: flex-start; }
+.shortcuts::-webkit-scrollbar { display: none; }
+.shortcut { flex: none; width: 84px; padding: 0; background: none; border: 0; box-shadow: none; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+@media (hover: hover) { .shortcut:hover { background: none; } }
+.shortcut .ic { width: 84px; height: 52px; border-radius: 13px; font-size: 22px; }
+.shortcut .t { font-size: 11px; line-height: 14px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.shortcut.light .ic { background: var(--glass); color: #6b7085; }
+.shortcut.light.on .ic { background: linear-gradient(135deg, #ff7a00, #c2185b 55%, #6d3cff); color: #fff; box-shadow: inset 0 0 0 1px rgba(255,255,255,.35), 0 0 16px -3px #c2185b; }
+.shortcut.light.on .t { color: var(--text); }
+.shortcuts .empty { align-self: center; }
+
+.sleepnow { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 4px; font-size: 14px; }
+
+/* Lights (Hue Sync Box) */
+.lights { display: grid; gap: 12px; }
+.lights h3 { margin: 0 0 -2px; }
+.lights > p { margin: 0; }
+.lights [hidden] { display: none; }
+.lights label { margin: 0 0 6px; }
+.lights input[type=range] { width: 100%; }
+.synctoggle { padding: 18px; font-size: 17px; font-weight: 600; color: var(--muted); border-radius: 18px; }
+.synctoggle.on, .synctoggle.on:hover { background: linear-gradient(135deg, #ff7a00, #c2185b 55%, #6d3cff); border-color: rgba(255,255,255,.3); color: #fff; box-shadow: var(--hi), 0 8px 24px -10px #c2185b; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.seg button.active, .lights .chips button.active { background: rgba(91,140,255,.28); border-color: rgba(91,140,255,.8); }
+.switchrow { display: flex; align-items: center; gap: 12px; text-align: left; font-size: 14px; }
+.switchrow .knob { flex: none; width: 44px; height: 26px; border-radius: 999px; background: rgba(255,255,255,.16); position: relative; }
+.switchrow .knob::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: left .18s; }
+.switchrow[aria-checked=true] .knob { background: var(--accent); }
+.switchrow[aria-checked=true] .knob::after { left: 21px; }
+.linebtn { width: 100%; background: transparent; box-shadow: none; color: var(--muted); font-size: 13px; }
+.roomgrid > div { min-width: 0; }
