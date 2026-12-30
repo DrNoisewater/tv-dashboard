@@ -16,7 +16,7 @@ const h = (tag, attrs = {}, ...kids) => {
 
 // Every open starts on the Living Room LG's Remote tab, whatever page was last shown.
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-const S = { rooms: [], gameNight: {}, log: [], view: '', tab: {}, apps: {}, preview: {}, version: '' };
+const S = { rooms: [], gameNight: {}, log: [], view: '', tab: {}, apps: {}, appsAsked: {}, preview: {}, hue: {}, version: '' };
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { method: opts.method || (opts.body ? 'POST' : 'GET'),
@@ -55,17 +55,21 @@ function sheet(title, ...content) {
 // ---------- data ----------
 async function load() {
   const s = await api('/api/state');
-  S.rooms = s.rooms; S.gameNight = s.gameNight || {}; S.log = s.log || []; S.version = s.version || '';
+  S.rooms = s.rooms; S.gameNight = s.gameNight || {}; S.log = s.log || []; S.version = s.version || ''; S.hue = s.hue || {};
   render();
 }
 function listen() {
   const es = new EventSource('/api/events');
   // Sent on every (re)connect: catch up on status, and load a new version if one was just deployed.
   es.addEventListener('hello', (e) => {
-    const { version, status } = JSON.parse(e.data);
+    const { version, status, sleep: timers, hue } = JSON.parse(e.data);
     if (version && S.version && version !== S.version) return reloadWhenIdle();
     for (const [id, st] of Object.entries(status || {})) setStatus(id, st);
+    for (const [id, at] of Object.entries(timers || {})) setSleep(id, at);
+    if (hue) setHue(hue);
   });
+  es.addEventListener('sleep', (e) => { const { id, sleepAt } = JSON.parse(e.data); setSleep(id, sleepAt); });
+  es.addEventListener('hue', (e) => setHue(JSON.parse(e.data)));
   es.addEventListener('status', (e) => { const { id, status } = JSON.parse(e.data); setStatus(id, status); });
   es.addEventListener('log', (e) => { S.log.push(JSON.parse(e.data)); if (S.log.length > 200) S.log.shift(); });
   es.onerror = () => {};
@@ -89,6 +93,24 @@ function iconUrl(r, a) {
   if (/^https?:/.test(a.icon)) return `/api/rooms/${r.id}/img?u=${encodeURIComponent(a.icon)}`;
   return '';
 }
+// app art: known brand, else the TV's own icon, else a generic glyph, else gradient + letter
+function appArt(r, a, cls) {
+  const title = a.title || shortId(a.id), b = TVBrands.find(title, a.id), icon = iconUrl(r, a);
+  const el = h('div', { class: cls + ' art-tile' });
+  const branded = () => {
+    el.style.background = b.bg; el.innerHTML = b.svg;
+    if (b.badge) el.append(h('span', { class: 'badge' }, b.badge));
+  };
+  const plain = () => {
+    if (b) return branded();
+    el.style.background = tileColor(title); el.textContent = title.slice(0, 1);
+  };
+  if (icon && (!b || b.generic)) {
+    el.style.background = a.bg || '#222';
+    el.append(h('img', { src: icon, alt: '', onerror: plain }));
+  } else plain();
+  return el;
+}
 function stateText(r) {
   const s = r.status;
   if (!s) return ['', 'Checking…'];
@@ -100,7 +122,11 @@ function stateText(r) {
   return ['on', s.appName ? `Now: ${s.appName}` : 'On'];
 }
 const shortId = (id) => String(id).split('.').pop();
-const appTitle = (r, id) => S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id] || shortId(id);
+function appTitle(r, id) {
+  const name = S.apps[r.id]?.find((a) => a.id === id)?.title || r.favoriteNames?.[id];
+  return name && name !== id ? name : TVBrands.find('', id)?.name || shortId(id); // TV off since the last update: only the ID is known
+}
+const favApp = (r, id) => S.apps[r.id]?.find((a) => a.id === id) || { id, title: appTitle(r, id) };
 
 // ---------- render ----------
 const primaryRoom = () => S.rooms.find((r) => r.id === 'living') || S.rooms.find((r) => r.type === 'lg') || S.rooms[0];
@@ -207,10 +233,10 @@ function tabRefresh(r) { if (currentRoom()?.id === r.id) showTab(r, S.tab[r.id] 
 const HDMI1 = { lg: 'HDMI_1', samsung: 'KEY_HDMI1', 'samsung-legacy': 'KEY_HDMI1' };
 function quickBar(r, cls) {
   const hdmi = HDMI1[r.type];
-  const mute = keyBtn(r, 'mute', '🔇', r.status?.muted ? 'on' : '', 'Mute');
+  const mute = keyBtn(r, 'mute', keyIcon('mute'), r.status?.muted ? 'on' : '', 'Mute');
   mute.dataset.mute = '1';
   return h('div', { class: 'quickbar' },
-    h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power' }, '⏻', h('span', {}, 'Power')),
+    h('button', { class: 'pwr' + (cls === 'on' ? ' on' : ''), 'data-pwr': '1', onclick: run(() => power(r)), 'aria-label': 'Power', html: TVBrands.power }, h('span', {}, 'Power')),
     hdmi ? h('button', { class: 'hdmi', onclick: run(() => { buzz(); return api(`/api/rooms/${r.id}/input`, { body: { id: hdmi } }); }, 'Switched to HDMI 1') }, 'HDMI 1', h('span', {}, 'Input')) : null,
     keyBtn(r, 'voldown', '−', '', 'Volume down'), mute, keyBtn(r, 'volup', '+', '', 'Volume up'));
 }
@@ -248,7 +274,7 @@ function otherTvs(home) {
       h('button', { class: 'ghost', onclick: findTvs }, 'Find TVs')),
     h('div', { class: 'row' },
       h('button', { class: 'grow', onclick: () => askText('Message to every TV', messageAll) }, '💬 Message'),
-      h('button', { class: 'grow danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off') }, '⏻ All off')),
+      h('button', { class: 'grow danger', onclick: run(() => api('/api/all', { body: { action: 'off' } }), 'Turning all TVs off'), html: TVBrands.power + ' All off' })),
     h('div', { class: 'otherlist' }, others.map((x) => {
       const [ocls, otext] = stateText(x);
       return h('button', { class: 'card otheritem', 'data-other': x.id, onclick: () => go(x.id) },
@@ -330,6 +356,13 @@ function renderTop(r) {
 // ---------- remote ----------
 // Keys that repeat while held down, like on a real remote.
 const REPEATS = new Set(['up', 'down', 'left', 'right', 'volup', 'voldown', 'chup', 'chdown']);
+// Drawn key symbols: as text they turn into mismatched emoji, or go missing, on some phones.
+const KEY_ICONS = {
+  rewind: '<path d="M12 5v14L2.5 12zM21.5 5v14L12 12z"/>', ffwd: '<path d="M12 5v14l9.5-7zM2.5 5v14L12 12z"/>',
+  play: '<path d="M7 4.5v15L19.5 12z"/>', pause: '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>', stop: '<path d="M6 6h12v12H6z"/>',
+  mute: '<path d="M3 9.5v5h4l5 4.5V5L7 9.5z"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'
+};
+const keyIcon = (n) => h('i', { class: 'kic', html: `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">${KEY_ICONS[n]}</svg>` });
 function keyBtn(r, key, label, cls, aria) {
   const send = () => api(`/api/rooms/${r.id}/key`, { body: { key } });
   const b = h('button', { class: cls || null, 'aria-label': aria, onclick: run(async () => {
@@ -374,13 +407,18 @@ function tabRemote(r, el) {
     const k = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
     run(() => api(`/api/rooms/${r.id}/key`, { body: { key: k } }))(); buzz();
   });
+  lightsCtl = null; shortcutCtl = null; sleepCtl?.stop(); sleepCtl = null;
+  if (c.apps) el.append(shortcutRow(r));
   el.append(h('div', { class: 'remote' },
     h('div', { class: 'keys' }, keyBtn(r, 'back', '↩ Back'), keyBtn(r, 'home', '⌂ Home'), keyBtn(r, r.type === 'lg' ? 'settings' : 'menu', '☰ Menu')),
     dpad,
     h('div', { class: 'keys' }, keyBtn(r, 'chdown', 'Ch −', '', 'Channel down'), keyBtn(r, 'info', 'Info'), keyBtn(r, 'chup', 'Ch +', '', 'Channel up')),
     c.setVolume ? volumeSlider(r) : null,
-    h('div', { class: 'keys' }, keyBtn(r, 'rewind', '⏪', '', 'Rewind'), keyBtn(r, 'play', '▶', '', 'Play'), keyBtn(r, 'pause', '⏸', '', 'Pause'),
-      keyBtn(r, 'stop', '⏹', '', 'Stop'), keyBtn(r, 'ffwd', '⏩', '', 'Fast forward'), keyBtn(r, 'exit', 'Exit'))));
+    h('div', { class: 'keys' }, keyBtn(r, 'rewind', keyIcon('rewind'), '', 'Rewind'), keyBtn(r, 'play', keyIcon('play'), '', 'Play'), keyBtn(r, 'pause', keyIcon('pause'), '', 'Pause'),
+      keyBtn(r, 'stop', keyIcon('stop'), '', 'Stop'), keyBtn(r, 'ffwd', keyIcon('ffwd'), '', 'Fast forward'), keyBtn(r, 'exit', 'Exit'))));
+
+  if (hueHere(r)) el.append(lightsSection());
+  el.append(sleepSection(r));
 
   const inputs = h('div', { class: 'chips' }, h('span', { class: 'small muted' }, 'Loading…'));
   el.append(h('div', { class: 'sec' }, h('h3', {}, 'Inputs'), inputs));
@@ -406,7 +444,186 @@ function tabRemote(r, el) {
       h('button', { onclick: run(() => power(r, 'screenOn')) }, 'Screen on'),
       c.reboot ? h('button', { class: 'danger', onclick: () => askReboot(r) }, '↻ Reboot TV') : null)));
   }
+  if (r.type === 'lg' && r.id === S.hue.room && !S.hue.paired) {
+    el.append(h('div', { class: 'sec' }, h('button', { class: 'linebtn', onclick: openHueSetup }, 'Set up Hue Sync Box')));
+  }
 }
+
+// ---------- shortcuts to pinned apps ----------
+const LIGHT_ICON = '<svg class="logo" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17h6M10 20.500h4M12 3a6 6 0 0 0-3.500 10.900c.6.5.9 1.100.9 1.800h5.200c0-.7.3-1.300.9-1.800A6 6 0 0 0 12 3zM2.500 9H4M20 9h1.500M4 3.500l1.200 1M20 3.500l-1.200 1"/></svg>';
+let shortcutCtl = null;
+function shortcutRow(r) {
+  const row = h('div', { class: 'shortcuts' });
+  const tile = (name, art, attrs) => h('button', { class: 'shortcut', ...attrs }, art, h('span', { class: 't' }, name));
+  const draw = () => {
+    const fav = r.favorites || [];
+    const tiles = fav.map((id) => {
+      const a = favApp(r, id), name = String(a.title || a.id);
+      return tile(name, appArt(r, a, 'ic'), { onclick: run(() => { buzz(); return api(`/api/rooms/${r.id}/launch`, { body: { id } }); }, `Opening ${name}`) });
+    });
+    if (hueHere(r)) {
+      const on = S.hue.sync && S.hue.online !== false;
+      tiles.unshift(tile('Light sync', h('div', { class: 'ic art-tile', html: LIGHT_ICON }), {
+        class: 'shortcut light' + (on ? ' on' : ''), 'aria-pressed': String(!!on), onclick: run(toggleSync) }));
+    }
+    if (!fav.length) tiles.push(h('span', { class: 'small muted empty' }, 'Star apps in the Apps tab to pin them here.'));
+    const x = row.scrollLeft;
+    row.replaceChildren(...tiles);
+    row.scrollLeft = x;
+  };
+  draw();
+  shortcutCtl = { draw };
+  // Names alone are not enough for an app with no logo of its own: get the TV's icons, once.
+  if (!S.apps[r.id] && !S.appsAsked[r.id] && (r.favorites || []).some((id) => !TVBrands.find(appTitle(r, id), id))) {
+    S.appsAsked[r.id] = true;
+    api(`/api/rooms/${r.id}/apps`).then(({ apps }) => { S.apps[r.id] = apps; draw(); }).catch(() => {});
+  }
+  return row;
+}
+
+// ---------- sleep timer ----------
+let sleepCtl = null;
+function sleepSection(r) {
+  const box = h('div', { class: 'chips', style: { alignItems: 'center' } });
+  const sec = h('div', { class: 'sec' }, h('h3', {}, 'Sleep timer'), box);
+  const set = (minutes) => run(async () => {
+    buzz();
+    const { sleepAt } = await api(`/api/rooms/${r.id}/sleep`, { body: { minutes } });
+    setSleep(r.id, sleepAt);
+  }, minutes ? `${r.name} will turn off in ${minutes} min` : 'Sleep timer cancelled');
+  const draw = () => {
+    box.replaceChildren(...[30, 60, 90].map((m) => h('button', { onclick: set(m) }, `${m} min`)));
+    if (r.sleepAt) {
+      const left = Math.ceil((r.sleepAt - Date.now()) / 60000);
+      box.append(h('div', { class: 'sleepnow' },
+        h('span', { class: 'grow' }, left > 0 ? `Turns off in ${left} min` : 'Turning off…'),
+        h('button', { onclick: set(0) }, 'Cancel')));
+    }
+  };
+  draw();
+  const timer = setInterval(() => { if (!sec.isConnected) clearInterval(timer); else draw(); }, 15000);
+  sleepCtl = { roomId: r.id, draw, stop: () => clearInterval(timer) };
+  return sec;
+}
+function setSleep(id, at) {
+  const r = room(id); if (!r || (r.sleepAt || 0) === at) return;
+  r.sleepAt = at;
+  if (sleepCtl?.roomId === id) sleepCtl.draw();
+}
+
+// ---------- Hue Sync Box ----------
+const hueHere = (r) => !!S.hue.paired && S.hue.room === r.id;
+let lightsCtl = null;
+const hueSetups = new Set();
+function setHue(state) {
+  const was = S.hue.paired;
+  S.hue = state;
+  for (const s of hueSetups) if (s.el.isConnected) s.update(); else hueSetups.delete(s);
+  if (!!was !== !!state.paired) {
+    const r = currentRoom();
+    if (r && (S.tab[r.id] || 'remote') === 'remote') tabRefresh(r);
+    return;
+  }
+  lightsCtl?.update(); shortcutCtl?.draw();
+}
+async function hueSet(change) { setHue(await api('/api/hue/set', { body: change })); }
+async function toggleSync() {
+  buzz();
+  const on = !(S.hue.sync && S.hue.online !== false);
+  await hueSet({ syncActive: on });
+  toast(on ? 'Light sync on' : 'Light sync off');
+}
+
+function lightsSection() {
+  const tap = (change) => run(() => { buzz(); return hueSet(change); });
+  const away = h('p', { class: 'small muted', style: { margin: '0 0 8px' } });
+  const power = h('button', { class: 'synctoggle', onclick: run(toggleSync) });
+  const modes = ['video', 'game', 'music'].map((m) => h('button', { onclick: tap({ mode: m }) }, m[0].toUpperCase() + m.slice(1)));
+  const lab = h('label', {});
+  const bright = h('input', { type: 'range', min: 0, max: 200, style: { padding: 0 }, 'aria-label': 'Brightness' });
+  let lastSent = 0, t = null, touchedAt = 0;
+  const push = () => { lastSent = Date.now(); run(() => hueSet({ brightness: Number(bright.value) }))(); };
+  bright.addEventListener('input', () => {
+    touchedAt = Date.now(); lab.textContent = `Brightness ${bright.value}%`; clearTimeout(t);
+    const wait = 200 - (Date.now() - lastSent);
+    if (wait <= 0) push(); else t = setTimeout(push, wait);
+  });
+  const levels = ['subtle', 'moderate', 'high', 'intense'].map((v) => h('button', { onclick: tap({ intensity: v }) }, v[0].toUpperCase() + v.slice(1)));
+  const inputs = h('div', { class: 'chips' });
+  const inputBox = h('div', {}, h('label', {}, 'Picture from'), inputs);
+  const auto = h('button', { class: 'switchrow', role: 'switch', onclick: run(() => hueSet({ autoStart: !S.hue.autoStart })) },
+    h('span', { class: 'grow' }, 'Start light sync by itself when the PlayStation comes on'), h('span', { class: 'knob' }));
+  const now = h('span', { class: 'small muted' });
+  const update = () => {
+    const x = S.hue, on = x.sync && x.online !== false;
+    now.textContent = x.online === false ? 'Not answering' : on ? `Sync on · ${x.mode[0].toUpperCase() + x.mode.slice(1)}` : 'Sync off';
+    now.classList.toggle('on', on);
+    away.textContent = x.online === false ? (x.error || 'The Sync Box is not answering.') : '';
+    away.hidden = x.online !== false;
+    power.textContent = `Light sync: ${on ? 'on' : 'off'}`;
+    power.classList.toggle('on', on); power.setAttribute('aria-pressed', String(!!on));
+    modes.forEach((b) => b.classList.toggle('active', b.textContent.toLowerCase() === x.mode));
+    levels.forEach((b) => { b.classList.toggle('active', b.textContent.toLowerCase() === x.intensity); b.disabled = !on; });
+    if (Date.now() - touchedAt > 2500) { bright.value = x.brightness ?? 100; lab.textContent = `Brightness ${bright.value}%`; }
+    inputBox.hidden = !(x.inputs?.length > 1);
+    inputs.replaceChildren(...(x.inputs || []).map((i) => h('button', { class: i.id === x.source ? 'active' : null, onclick: tap({ hdmiSource: i.id }) }, i.name)));
+    auto.setAttribute('aria-checked', String(!!x.autoStart));
+  };
+  update();
+  lightsCtl = { update };
+  // Closed each time the app opens; stays as you left it while the app is open.
+  return h('details', { class: 'sec drop', open: S.lightsOpen, ontoggle: (e) => { S.lightsOpen = e.target.open; } },
+    h('summary', {}, h('h3', { class: 'grow' }, 'Lights'), now),
+    h('div', { class: 'lights' }, away, power,
+      h('div', { class: 'seg' }, modes), h('div', {}, lab, bright),
+      h('div', {}, h('label', {}, 'Strength'), h('div', { class: 'chips' }, levels)), inputBox, auto));
+}
+
+// Pairing and forgetting; used in ⚙︎ Settings and in its own sheet.
+function hueSetup() {
+  const el = h('div', {});
+  const progress = h('p', { class: 'small', role: 'status' });
+  let shown = null, pairBtn = null, status = null;
+  const build = () => {
+    if (shown) {
+      status = h('p', { class: 'small muted' });
+      el.replaceChildren(h('p', { style: { margin: '4px 0' } }, h('b', {}, S.hue.name || 'Sync Box')),
+        h('p', { class: 'small muted', style: { margin: 0 } }, `Address: ${S.hue.host}`), status,
+        h('button', { class: 'danger', onclick: run(async () => {
+          if (!confirm('Forget the Sync Box?')) return;
+          setHue(await api('/api/hue/forget', { body: {} }));
+        }, () => 'Done') }, 'Forget'));
+      return;
+    }
+    const host = h('input', { placeholder: 'Sync Box address, e.g. 192.168.1.50', value: S.hue.host || '', 'aria-label': 'Sync Box address', enterkeyhint: 'go' });
+    const list = h('div', { class: 'chips', style: { margin: '8px 0' } });
+    const find = h('button', { onclick: run(async () => {
+      find.disabled = true; find.textContent = 'Searching…';
+      try {
+        const { found } = await api('/api/hue/find', { body: {} });
+        list.replaceChildren(...(found.length ? found.map((f) => h('button', { onclick: () => { host.value = f.host; } }, `${f.name} · ${f.host}`))
+          : [h('span', { class: 'small muted' }, 'None found. Type its address below; the Hue Sync app shows it.')]));
+        if (found.length === 1) host.value = found[0].host;
+      } finally { find.disabled = false; find.textContent = 'Find'; }
+    }) }, 'Find');
+    pairBtn = h('button', { class: 'primary', onclick: run(async () => { setHue(await api('/api/hue/pair', { body: { host: host.value.trim() } })); }) }, 'Pair');
+    onEnter(host, pairBtn);
+    el.replaceChildren(find, list, h('div', { class: 'row' }, host, pairBtn),
+      h('p', { class: 'small muted' }, 'Hold the button on the front of the Sync Box until its light turns green, then let go.'), progress);
+  };
+  const update = () => {
+    if (shown !== !!S.hue.paired) { shown = !!S.hue.paired; build(); }
+    if (shown) { status.textContent = S.hue.online === false ? 'Not answering right now.' : 'Paired and working.'; return; }
+    const p = S.hue.pairing;
+    pairBtn.disabled = p === 'waiting';
+    progress.textContent = !p || p === 'done' ? '' : p === 'waiting' ? 'Waiting… hold the button on the Sync Box now.'
+      : p === 'timeout' ? 'Time ran out. Tap Pair and try again.' : p;
+  };
+  update();
+  hueSetups.add({ el, update });
+  return el;
+}
+function openHueSetup() { sheet('Hue Sync Box', hueSetup()); }
 
 // Sends while you drag (at most every 0.2 s, always the final value) and follows
 // volume changes made with the TV's own remote.
@@ -437,7 +654,7 @@ async function tabApps(r, el) {
   }
   el.append(h('div', { class: 'row', style: { marginBottom: '12px' } },
     h('button', { class: 'primary', onclick: run(() => api(`/api/rooms/${r.id}/gamenight`, { body: {} }), 'Opening Game Night') }, '🎲 Game Night'),
-    h('span', { class: 'small muted grow' }, 'Tap to open · ★ to pin to the TV home page')));
+    h('span', { class: 'small muted grow' }, 'Tap to open · ★ pins to the Remote tab and the TV home page')));
   const grid = h('div', { class: 'apps' });
   const url = h('input', { placeholder: 'https://…', inputmode: 'url', enterkeyhint: 'go' });
   const open = h('button', { onclick: run(() => api(`/api/rooms/${r.id}/url`, { body: { url: url.value.trim() } }), 'Opening') }, 'Open');
@@ -449,7 +666,6 @@ async function tabApps(r, el) {
     const name = (a) => String(a.title || a.id);
     const sorted = [...apps].sort((a, b) => (fav.has(b.id) - fav.has(a.id)) || (a.system - b.system) || name(a).localeCompare(name(b)));
     grid.replaceChildren(...sorted.map((a) => {
-      const icon = iconUrl(r, a);
       const star = h('span', { class: 'star' + (fav.has(a.id) ? ' on' : ''), role: 'button', 'aria-label': `Pin ${name(a)}`, onclick: run(async (e) => {
         e.stopPropagation();
         const f = new Set(r.favorites || []); f.has(a.id) ? f.delete(a.id) : f.add(a.id);
@@ -459,7 +675,7 @@ async function tabApps(r, el) {
       return h('div', { class: 'app' + (r.status?.appId === a.id ? ' current' : ''),
         onclick: run(() => api(`/api/rooms/${r.id}/launch`, { body: { id: a.id } }), `Opening ${name(a)}`) },
         star,
-        h('div', { class: 'ic', style: icon ? { backgroundImage: `url(${icon})`, backgroundColor: a.bg || '#222' } : { background: tileColor(name(a)) } }, icon ? '' : name(a).slice(0, 1)),
+        appArt(r, a, 'ic'),
         h('div', { class: 't' }, name(a)));
     }));
   };
@@ -489,7 +705,7 @@ function tvHomeSection(r) {
     list.innerHTML = '';
     if (!fav.length) list.append(h('div', { class: 'small muted' }, 'No pinned apps yet. Star apps in the Apps tab; the TV home page then shows them in this order.'));
     fav.forEach((id, i) => list.append(h('div', { class: 'item' },
-      h('div', { class: 'ph', style: { background: tileColor(id) } }),
+      appArt(r, favApp(r, id), 'ph'),
       h('div', { class: 't' }, h('b', {}, appTitle(r, id)), h('span', {}, id)),
       h('button', { disabled: i === 0, onclick: () => move(i, -1), 'aria-label': 'Move up' }, '↑'),
       h('button', { disabled: i === fav.length - 1, onclick: () => move(i, 1), 'aria-label': 'Move down' }, '↓'),
@@ -699,6 +915,7 @@ function openSettings() {
     h('label', {}, 'LG app ID'), lg,
     h('label', {}, 'Samsung app ID'), sam,
     h('button', { class: 'primary', style: { marginTop: '12px' }, onclick: run(async () => { S.gameNight = (await api('/api/settings', { method: 'PATCH', body: { gameNight: { url: url.value.trim(), lgAppId: lg.value.trim(), samsungAppId: sam.value.trim() } } })).gameNight; }, 'Saved') }, 'Save'),
+    h('h3', { style: { marginTop: '22px' } }, 'Hue Sync Box'), hueSetup(),
     h('h3', { style: { marginTop: '22px' } }, 'Activity'), logBox,
     h('p', { class: 'small muted', style: { marginTop: '12px' } }, `Version ${S.version || 'unknown'}`));
 }
